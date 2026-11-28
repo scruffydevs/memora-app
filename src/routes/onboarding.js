@@ -6,7 +6,8 @@ import { saveProfile } from './caregiver.js';
 import { record } from '../activity.js';
 import { callOpenRouter, openRouterEnabled, openRouterModel } from '../llm.js';
 import { generatePortfolio } from '../portfolio.js';
-import { ALL_FIELDS, FIELD_BY_KEY, cleanAnswer, isEmpty, missingKeyQuestions, progress, valueText } from '../../shared/intake.js';
+import { buildExtractMessages, cleanExtraction } from '../extract.js';
+import { ALL_FIELDS, FIELD_BY_KEY, cleanAnswer, isEmpty, missingKeyQuestions, progress, timeText, valueText } from '../../shared/intake.js';
 
 const r = Router(); // patient scope is checked by guardPatient on /patients/:id
 
@@ -29,7 +30,9 @@ export function profilePatch(a, current = {}) {
   set('likes', v('story.loves')); set('dislikes', v('story.dislikes'));
   set('calming', v('mood.calming')); set('triggers', v('mood.triggers'));
   set('communication', lines([['How to speak', v('language.style')], ['Hearing', v('language.hearing')], ['Eyesight', v('language.vision')], ['Speech', v('language.speech')], ['Reading', v('language.reading')]]));
-  set('routine', lines([['Wakes', v('routine.wake')], ['Bedtime', v('routine.bed')], ['Meals', v('routine.meals')], ['Best and hardest times', v('routine.best')], ['A usual day', v('routine.day')]]));
+  const tm = (k) => (v(k) ? timeText(a[k]) : null);
+  set('routine', lines([['Wakes', tm('routine.wake')], ['Bedtime', tm('routine.bed')], ['Breakfast', tm('routine.breakfast')], ['Lunch', tm('routine.lunch')], ['Tea or snack', tm('routine.snack')], ['Dinner', tm('routine.dinner')],
+    ['Best time of day', v('routine.best_time')], ['Hardest time of day', v('routine.hard_time')], ['A usual day', v('routine.day')]]));
   const dx = [v('diagnosis.type'), v('diagnosis.diagnosed') && `diagnosed ${valueText(FIELD_BY_KEY['diagnosis.diagnosed'].field, a['diagnosis.diagnosed'])}`, v('diagnosis.stage') && `stage as told: ${a['diagnosis.stage']}`].filter(Boolean).join(', ');
   set('conditions', [dx, ...(a['health.conditions'] || []), a['health.other']].filter(Boolean).join('; '));
   set('allergies', v('health.allergies'));
@@ -118,6 +121,33 @@ const decide = (status) => wrap(async (req, res) => {
 });
 r.post('/patients/:id/portfolio/:version/approve', requireAdmin, decide('approved'));
 r.post('/patients/:id/portfolio/:version/discard', requireAdmin, decide('discarded'));
+
+// ---- reading a doctor's document from a photo ----
+// The picture is read once and never stored. What the model read comes back for the team to check against the document;
+// nothing is saved from it until they confirm it in the onboarding card.
+let askModel = callOpenRouter;
+export const _setModelForTests = (fn) => { askModel = fn || callOpenRouter; };
+const IMG = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+r.post('/patients/:id/intake/extract', requireAdmin, rateLimit((req) => `extract|${req.user.id}`, { max: 6, windowMs: 60 * 1000 }), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!openRouterEnabled()) return res.status(503).json({ error: 'ai_not_available' });
+  if (req.body?.confirm !== true) return res.status(400).json({ error: 'confirm_required' });
+  const images = Array.isArray(req.body?.images) ? req.body.images : [];
+  if (!images.length || images.length > 3 || !images.every((s) => typeof s === 'string' && IMG.test(s))) return res.status(400).json({ error: 'images_required' });
+  const bytes = images.reduce((n, s) => n + s.length, 0);
+  if (bytes > 2.6e6) return res.status(413).json({ error: 'too_large' });
+
+  let extraction;
+  try { extraction = cleanExtraction(await askModel(buildExtractMessages(images), { maxTokens: 2500 })); }
+  catch (e) { return res.status(422).json({ error: String(e.message).startsWith('LLM') ? 'reader_failed' : 'nothing_read' }); }
+
+  await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
+    [id, 'Document read (picture not stored)', 0, `openrouter ${openRouterModel()} (sample documents only)`, `${images.length} picture(s), about ${Math.round(bytes / 1024)} KB, sent as images. A picture cannot be masked, so only sample or agreed documents are read. Nothing from it is saved until the team confirms it.`, false]);
+  await audit(req.user.id, 'document_read', id, `${images.length} picture(s)`);
+  record('profile', id, `A document was read: ${extraction.medicines.length} medicine${extraction.medicines.length === 1 ? '' : 's'} and other details found, waiting for the team to confirm`);
+  res.json({ extraction, model: openRouterModel() });
+}));
 
 export { ALL_FIELDS };
 export default r;

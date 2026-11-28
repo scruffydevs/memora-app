@@ -10,6 +10,7 @@
 // This file is shared by the server (validation, facts for the portfolio) and the web app (the cards).
 
 const LEVELS = ['On their own', 'Needs reminding', 'Needs help', 'Cannot do'];
+const TIMES_OF_DAY = ['Morning', 'Afternoon', 'Evening', 'Night', 'It varies'];
 
 export const CARDS = [
   {
@@ -123,10 +124,14 @@ export const CARDS = [
   {
     id: 'routine', title: 'Daily routine', intro: 'The shape of an ordinary day.',
     fields: [
-      { key: 'wake', label: 'Usual wake-up time', type: 'text' },
-      { key: 'bed', label: 'Usual bedtime', type: 'text' },
-      { key: 'meals', label: 'Mealtimes', type: 'text' },
-      { key: 'best', label: 'Best and hardest times of day', type: 'text' },
+      { key: 'wake', label: 'Usual wake-up time', type: 'time', presets: ['05:00', '05:30', '06:00', '06:30', '07:00', '07:30', '08:00'] },
+      { key: 'bed', label: 'Usual bedtime', type: 'time', presets: ['20:00', '21:00', '21:30', '22:00', '22:30', '23:00'] },
+      { key: 'breakfast', label: 'Breakfast', type: 'time', presets: ['07:00', '07:30', '08:00', '08:30', '09:00'] },
+      { key: 'lunch', label: 'Lunch', type: 'time', presets: ['12:00', '12:30', '13:00', '13:30', '14:00'] },
+      { key: 'snack', label: 'Tea or an afternoon snack', type: 'time', presets: ['16:00', '16:30', '17:00', '17:30'] },
+      { key: 'dinner', label: 'Dinner', type: 'time', presets: ['19:00', '19:30', '20:00', '20:30'] },
+      { key: 'best_time', label: 'Best time of day for them', type: 'choice', options: TIMES_OF_DAY },
+      { key: 'hard_time', label: 'Hardest time of day for them', type: 'choice', options: TIMES_OF_DAY },
       { key: 'day', label: 'What does a usual day look like?', type: 'longtext' },
     ],
   },
@@ -167,6 +172,9 @@ export const labelFor = (key) => { const x = FIELD_BY_KEY[key]; return x ? `${x.
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 export const monthText = (v) => { const m = /^(\d{4})-(\d{2})$/.exec(v || ''); return m && MONTHS[Number(m[2]) - 1] ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : ''; };
 
+// 24-hour "18:30" as "6:30 pm".
+export const timeText = (v) => { const m = /^(\d{2}):(\d{2})$/.exec(v || ''); if (!m) return ''; const h = Number(m[1]); return `${h % 12 || 12}:${m[2]} ${h < 12 ? 'am' : 'pm'}`; };
+
 export const isEmpty = (v) => v == null || v === '' || (Array.isArray(v) && v.length === 0);
 
 // Clean one answer for storage. Anything that does not fit the question is dropped (returns undefined).
@@ -182,6 +190,7 @@ export function cleanAnswer(field, v) {
     case 'tags': { const out = (Array.isArray(v) ? v : []).map((x) => String(x).trim().slice(0, 80)).filter(Boolean).slice(0, 30); return out.length ? out : undefined; }
     case 'month': return monthText(String(v)) ? String(v) : undefined;
     case 'toggle': return typeof v === 'boolean' ? v : undefined;
+    case 'time': return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : undefined;
     default: return undefined;
   }
 }
@@ -190,6 +199,7 @@ export function cleanAnswer(field, v) {
 export function valueText(field, v) {
   if (isEmpty(v)) return '';
   if (field.type === 'month') return monthText(v);
+  if (field.type === 'time') return timeText(v);
   if (field.type === 'toggle') return v ? 'Yes' : 'No';
   if (Array.isArray(v)) return v.join(', ');
   return String(v);

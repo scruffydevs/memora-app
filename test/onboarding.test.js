@@ -1,7 +1,9 @@
 // Onboarding answers, their effect on the patient file, and the portfolio written from them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanAnswer, FIELD_BY_KEY, factsFromAnswers, missingKeyQuestions, KEY_QUESTIONS, CARDS, ALL_FIELDS } from '../shared/intake.js';
+import { cleanAnswer, FIELD_BY_KEY, factsFromAnswers, missingKeyQuestions, KEY_QUESTIONS, CARDS, ALL_FIELDS, timeText } from '../shared/intake.js';
+import { mapExtraction, medicinesSummary } from '../shared/extract-map.js';
+import { buildExtractMessages, cleanExtraction } from '../src/extract.js';
 import { cleanPortfolio, generatePortfolio, templatePortfolio, buildMessages, namesInFreeText } from '../src/portfolio.js';
 import { profilePatch } from '../src/routes/onboarding.js';
 
@@ -111,4 +113,72 @@ test('names that nobody listed, written in free text, are masked too and come ba
   assert.ok(built.outbound.includes('Kannada'), 'a language is not a name');
   const out = await generatePortfolio(B, { callModel: async (m) => JSON.stringify({ headline: 'x', about_me: '', about_from: [], sections: [{ id: 'who', items: [{ text: 'Her husband ' + (m[1].content.match(/husband (PERSON_\d+)/)?.[1] || 'PERSON_X') + ' died in 2019.', from: ['story.life'] }] }] }) });
   assert.match(JSON.stringify(out.content), /Her husband Raghav died in 2019/, 'the real name is restored');
+});
+
+test('times are stored as 24-hour clock values and read as words', () => {
+  const f = (k) => FIELD_BY_KEY[k].field;
+  assert.equal(f('routine.wake').type, 'time');
+  assert.ok(f('routine.wake').presets.length > 3, 'quick-pick times are offered');
+  assert.equal(cleanAnswer(f('routine.wake'), '06:30'), '06:30');
+  assert.equal(cleanAnswer(f('routine.wake'), '6:30 am'), undefined);
+  assert.equal(cleanAnswer(f('routine.wake'), '25:00'), undefined);
+  assert.equal(timeText('06:30'), '6:30 am');
+  assert.equal(timeText('18:05'), '6:05 pm');
+  assert.equal(timeText('00:10'), '12:10 am');
+  assert.equal(timeText('12:00'), '12:00 pm');
+  const facts = factsFromAnswers({ 'routine.dinner': '19:30', 'routine.best_time': 'Morning' });
+  assert.equal(facts.find((x) => x.key === 'routine.dinner').text, '7:30 pm');
+  const p = profilePatch({ 'routine.wake': '06:30', 'routine.bed': '21:00', 'routine.lunch': '13:00', 'routine.hard_time': 'Evening' });
+  assert.match(p.routine, /Wakes: 6:30 am/);
+  assert.match(p.routine, /Bedtime: 9:00 pm/);
+  assert.match(p.routine, /Lunch: 1:00 pm/);
+  assert.match(p.routine, /Hardest time of day: Evening/);
+});
+
+const READ = {
+  legible: true, document_type: 'Prescription',
+  medicines: [
+    { name: 'Donepezil', dose: '5 mg', when: ['night', 'bedtime', 'Night'], food: 'after food', instructions: null, source_text: 'Tab Donepezil 5mg HS PC' },
+    { name: 'Amlodipine', dose: '5 mg', when: ['morning'], food: null, instructions: 'with water', source_text: 'Tab Amlodipine 5mg 1-0-0' },
+    { name: 'Invented drug', dose: '1 mg', when: ['morning'], source_text: '' },
+  ],
+  allergies: [{ text: 'Penicillin', source_text: 'Allergic to penicillin' }, { text: 'No quote', source_text: '' }],
+  conditions: [{ text: 'Hypertension', source_text: 'K/c/o HTN' }, { text: 'Hypothyroidism', source_text: 'Hypothyroid' }, { text: 'Gout', source_text: 'Gout' }],
+  diagnosis: { type: 'Alzheimer\'s dementia, early stage', date: '2024-03-15', source_text: 'Dx: Alzheimer\'s dementia (early) 15/03/2024' },
+  doctor: { name: 'Dr S. Rao', clinic: 'Apollo Hospital', source_text: 'Dr S. Rao, Apollo Hospital' },
+  tests: [{ text: 'MMSE 22/30', source_text: 'MMSE 22/30' }],
+  notes: 'Slightly blurred at the bottom',
+};
+
+test('what is read off a document is cleaned: no quote, no item', () => {
+  const ex = cleanExtraction(JSON.stringify(READ));
+  assert.deepEqual(ex.medicines.map((m) => m.name), ['Donepezil', 'Amlodipine'], 'a medicine with no quoted source is dropped');
+  assert.deepEqual(ex.medicines[0].when, ['night'], 'only the known times, once each');
+  assert.equal(ex.medicines[0].food, 'after food');
+  assert.deepEqual(ex.allergies.map((a) => a.text), ['Penicillin']);
+  assert.equal(ex.diagnosis.date, '2024-03', 'a full date is cut to the month');
+  assert.equal(ex.doctor.clinic, 'Apollo Hospital');
+  assert.equal(cleanExtraction('```json\n' + JSON.stringify(READ) + '\n```').medicines.length, 2, 'a fenced reply still parses');
+  assert.throws(() => cleanExtraction({ medicines: [{ name: 'x', source_text: '' }], allergies: [] }), /NOTHING_READ/);
+  assert.throws(() => cleanExtraction('I cannot read this'), /NOT_JSON/);
+  const msgs = buildExtractMessages(['data:image/jpeg;base64,AAAA']);
+  assert.equal(msgs[1].content[1].type, 'image_url');
+  assert.match(msgs[0].content, /never guess/i);
+});
+
+test('a document reading maps onto the onboarding answers and the medicine list', () => {
+  const ex = cleanExtraction(JSON.stringify(READ));
+  const out = mapExtraction(ex, { 'health.allergies': 'Peanuts', 'health.conditions': ['Diabetes'], 'diagnosis.tests': 'FAST stage 4' });
+  assert.equal(out.answers['health.allergies'], 'Peanuts; Penicillin', 'added to what was already there');
+  assert.deepEqual(out.answers['health.conditions'].sort(), ['Diabetes', 'High blood pressure', 'Thyroid']);
+  assert.equal(out.answers['health.other'], 'Gout', 'a condition with no matching option goes to "anything else"');
+  assert.equal(out.answers['diagnosis.type'], "Alzheimer's disease");
+  assert.equal(out.answers['diagnosis.status'], 'Yes, diagnosed');
+  assert.equal(out.answers['diagnosis.diagnosed'], '2024-03');
+  assert.equal(out.answers['diagnosis.doctor'], 'Dr S. Rao');
+  assert.equal(out.answers['diagnosis.by'], 'Dr S. Rao, Apollo Hospital');
+  assert.equal(out.answers['diagnosis.tests'], 'FAST stage 4\nMMSE 22/30');
+  assert.deepEqual(out.medicines, [{ name: 'Donepezil', dose: '5 mg', schedule: 'night, after food' }, { name: 'Amlodipine', dose: '5 mg', schedule: 'morning, with water' }]);
+  assert.equal(medicinesSummary(out.medicines), 'Donepezil 5 mg (night, after food); Amlodipine 5 mg (morning, with water)');
+  assert.equal(mapExtraction({ medicines: [] }, {}).applied.length, 0, 'nothing selected, nothing applied');
 });

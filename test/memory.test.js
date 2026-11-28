@@ -482,3 +482,46 @@ test('onboarding: a portfolio is a draft until approved, and carers only ever se
   // a portfolio cannot be made from nothing
   assert.equal((await admin('POST', url('/portfolio/generate', P2.id + 0), { ai: false })).status === 201, true, 'the other patient has answers');
 });
+
+test('reading a document: the team only, needs the AI and a confirmation, checks the pictures, keeps no picture', async () => {
+  const { _setModelForTests } = await import('../src/routes/onboarding.js');
+  const png = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP';
+  const extract = (body, who = admin) => who('POST', url('/intake/extract', P2.id), body);
+  const reading = JSON.stringify({ legible: true, document_type: 'Prescription', medicines: [{ name: 'Donepezil', dose: '5 mg', when: ['night'], source_text: 'Tab Donepezil 5mg HS' }], allergies: [], conditions: [], diagnosis: null, doctor: null, tests: [], notes: '' });
+
+  // switched off: no key
+  assert.equal((await extract({ images: [png], confirm: true })).status, 503);
+
+  process.env.OPENROUTER_API_KEY = 'test-key'; process.env.PORTFOLIO_AI = 'on';
+  let seen;
+  _setModelForTests(async (messages) => { seen = messages; return reading; });
+  try {
+    assert.equal((await extract({ images: [png] })).status, 400, 'needs the confirmation');
+    assert.equal((await extract({ images: [], confirm: true })).status, 400);
+    assert.equal((await extract({ images: ['https://example.com/x.png'], confirm: true })).status, 400, 'only picture data, never a link');
+    assert.equal((await extract({ images: [png, png, png, png], confirm: true })).status, 400, 'at most three pictures');
+    assert.equal((await extract({ images: ['data:image/jpeg;base64,' + 'A'.repeat(2_700_000)], confirm: true })).status, 413);
+    assert.equal((await extract({ images: [png], confirm: true }, alice)).status, 403, 'carers cannot');
+    assert.equal((await extract({ images: [png], confirm: true }, anon)).status, 401);
+
+    resetRateLimits(); // the checks above used up the per-minute allowance
+    const ok = await extract({ images: [png], confirm: true });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.extraction.medicines[0].name, 'Donepezil');
+    assert.equal(seen[1].content[1].image_url.url, png, 'the picture goes to the reader');
+
+    // nothing is saved from the reading, and there is a receipt that says the picture was not kept
+    assert.equal((await admin('GET', url('/medicines', P2.id))).json.length, 0, 'reading does not add medicines');
+    const rec = (await admin('GET', `/api/receipts?patientId=${P2.id}`)).json.find((x) => /Document read/.test(x.question));
+    assert.ok(rec && /not stored/.test(rec.question) && !rec.outbound.includes(png.slice(30)), 'the receipt never holds the picture');
+
+    resetRateLimits();
+    // an unreadable reply is a clean error
+    _setModelForTests(async () => 'sorry, I cannot read that');
+    assert.equal((await extract({ images: [png], confirm: true })).status, 422);
+    _setModelForTests(async () => { throw new Error('LLM_ERROR 500'); });
+    assert.equal((await extract({ images: [png], confirm: true })).json.error, 'reader_failed');
+  } finally {
+    _setModelForTests(null); process.env.OPENROUTER_API_KEY = ''; process.env.PORTFOLIO_AI = 'off';
+  }
+});

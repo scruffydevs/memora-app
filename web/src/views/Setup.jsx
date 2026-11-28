@@ -2,10 +2,10 @@ import React, { useMemo, useRef, useState } from 'react';
 import { api, fileToDataUrl } from '../api.js';
 import { Avatar, Btn, Card, Chip, Notice, TagInput, Toggle, useAsync } from '../ui.jsx';
 import { CARDS, fieldKey, isEmpty, labelFor, FIELD_BY_KEY } from '../../../shared/intake.js';
+import { TimeField, DocumentReader, MedicineList, chipBtn } from './SetupTools.jsx';
 
 // Patient onboarding: one card at a time. Every question can be skipped, answers are saved as you go, and the
 // answers fill in the patient file. The last step writes the portfolio.
-const chipBtn = (on) => `min-h-[44px] rounded-full border px-4 py-2 font-semibold transition ${on ? 'bg-tterra text-terra border-terra' : 'bg-card text-ink border-line hover:bg-sand'}`;
 
 function Choices({ options, value, onChange, multi, grid }) {
   const has = (o) => (multi ? (value || []).includes(o) : value === o);
@@ -20,6 +20,7 @@ function Question({ f, value, onChange }) {
     case 'text': return <input className="input" value={value || ''} onChange={(e) => onChange(e.target.value)} />;
     case 'number': return <input className="input !w-32" type="number" inputMode="numeric" min={f.min} max={f.max} value={value ?? ''} onChange={(e) => onChange(e.target.value)} />;
     case 'longtext': return <textarea className="input min-h-[7rem]" value={value || ''} onChange={(e) => onChange(e.target.value)} />;
+    case 'time': return <TimeField f={f} value={value} onChange={onChange} />;
     case 'month': return <input className="input !w-56" type="month" value={value || ''} onChange={(e) => onChange(e.target.value)} />;
     case 'choice': return <Choices options={f.options} value={value} onChange={onChange} />;
     case 'multi': return <Choices options={f.options} value={value} onChange={onChange} multi />;
@@ -68,6 +69,13 @@ function Wizard({ pid, initial, ai, go, defaultName }) {
   const card = CARDS[idx];
 
   const set = (key, v) => { setAnswers((a) => ({ ...a, [key]: v })); setDirty((d) => ({ ...d, [key]: true })); };
+  const [medVer, setMedVer] = useState(0);
+  // Ticked items from a read document: answers go into the cards, medicines into the medicine list.
+  async function applyReading(patch, meds) {
+    for (const m of meds) await api.post(`/api/patients/${pid}/medicines`, m);
+    if (meds.length) setMedVer((v) => v + 1);
+    setAnswers((a) => ({ ...a, ...patch })); setDirty((d) => ({ ...d, ...Object.fromEntries(Object.keys(patch).map((k) => [k, true])) }));
+  }
 
   async function save(to, extra = {}) {
     setBusy(true); setMsg(null);
@@ -111,6 +119,7 @@ function Wizard({ pid, initial, ai, go, defaultName }) {
         <Card className="p-6 sm:p-8">
           <h2 className="font-display text-3xl font-bold">{card.title}</h2>
           <p className="text-muted mt-1 mb-6">{card.intro}</p>
+          {(card.id === 'diagnosis' || card.id === 'health') && <DocumentReader pid={pid} ai={ai} answers={answers} onApply={applyReading} />}
           <div className="space-y-6">
             {card.fields.map((f) => {
               const key = fieldKey(card, f);
@@ -126,7 +135,9 @@ function Wizard({ pid, initial, ai, go, defaultName }) {
                 <div key={key}>
                   <label className="block font-semibold mb-1.5">{f.label}{f.key_question && <span className="ml-2 align-middle"><Chip tone="gold">Important</Chip></span>}</label>
                   {f.help && <p className="text-sm text-muted -mt-1 mb-2">{f.help}</p>}
-                  {f.type === 'scale' ? <ScaleRow f={f} value={answers[key]} onChange={(v) => set(key, v)} /> : <Question f={f} value={answers[key]} onChange={(v) => set(key, v)} />}
+                  {key === 'health.medicines'
+                    ? <MedicineList pid={pid} version={medVer} onSummary={(text) => (text !== (answers[key] || '') ? set(key, text) : null)} />
+                    : f.type === 'scale' ? <ScaleRow f={f} value={answers[key]} onChange={(v) => set(key, v)} /> : <Question f={f} value={answers[key]} onChange={(v) => set(key, v)} />}
                 </div>
               );
             })}
