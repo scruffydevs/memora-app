@@ -26,7 +26,7 @@ export async function search(patientId, opts = {}) {
   }
   const rows = (await q(
     `SELECT m.id, m.kind, m.predicate, m.subject_type, m.subject_id, m.text, m.tier, m.confidence, m.status, m.valid_from, m.valid_to,
-            m.supersedes_id, m.created_by, m.created_at, ${rank} AS score
+            m.supersedes_id, m.created_by, m.created_at, m.use_count, m.last_used_at, m.speaker, ${rank} AS score
        FROM memories m WHERE ${where.join(' AND ')}
       ORDER BY ${rank} DESC, m.confidence DESC, m.valid_from DESC LIMIT ${Math.min(Number(limit) || 20, 200)}`, params)).rows;
 
@@ -37,4 +37,24 @@ export async function search(patientId, opts = {}) {
   const by = new Map();
   for (const s of sources) { const k = String(s.memory_id); (by.get(k) || by.set(k, []).get(k)).push({ table: s.table, id: s.id, tier: s.tier, note: s.note }); }
   return rows.map((r) => ({ ...r, score: Number(r.score), sources: by.get(String(r.id)) || [] }));
+}
+
+// Statements waiting for a person to confirm or reject them, newest first, with what they would replace or conflict with.
+export async function listCandidates(patientId) {
+  const rows = (await q(
+    `SELECT m.id, m.kind, m.predicate, m.text, m.tier, m.confidence, m.speaker, m.review_note, m.created_at, m.proposed_supersedes_id,
+            old.text AS replaces_text
+       FROM memories m LEFT JOIN memories old ON old.id = m.proposed_supersedes_id
+      WHERE m.patient_id=$1 AND m.status='candidate' ORDER BY m.created_at DESC, m.id DESC LIMIT 100`, [patientId])).rows;
+  if (!rows.length) return [];
+  const ph = rows.map((_, i) => `$${i + 1}`).join(',');
+  const sources = (await q(`SELECT memory_id, source_table AS "table", source_id AS id, note FROM memory_sources WHERE memory_id IN (${ph})`, rows.map((r) => r.id))).rows;
+  // A conflict note holds only the other memory's number; its words are looked up here, so forgetting that memory leaves nothing behind.
+  const otherIds = [...new Set(rows.map((r) => /conflicts with #(\d+)/.exec(r.review_note || '')?.[1]).filter(Boolean).map(Number))];
+  const others = otherIds.length ? (await q(`SELECT id, text FROM memories WHERE id IN (${otherIds.map((_, i) => `$${i + 1}`).join(',')})`, otherIds)).rows : [];
+  return rows.map((r) => {
+    const oid = /conflicts with #(\d+)/.exec(r.review_note || '')?.[1];
+    return { ...r, conflict_text: oid ? others.find((o) => String(o.id) === oid)?.text ?? null : null,
+      sources: sources.filter((s) => String(s.memory_id) === String(r.id)).map((s) => ({ table: s.table, id: s.id, note: s.note })) };
+  });
 }

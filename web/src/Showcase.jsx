@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, subscribe } from './api.js';
 import { Btn, Card, Chip, H2, Notice, useAsync } from './ui.jsx';
 import { Link } from './router.jsx';
+import { Teach, Search } from './ShowcaseMemory.jsx';
 
 // The backend showcase: what Memora is doing behind the screens, as it happens. Memora team only.
 // Everything here is real: the feed is the server's own activity, and the memory search runs the real engine.
@@ -84,54 +85,6 @@ function Pipeline({ pid, tick }) {
   );
 }
 
-const SAMPLES = ['calm', 'medicine', 'daughter', 'afternoon'];
-
-function Search({ pid }) {
-  const [q, setQ] = useState('');
-  const [res, setRes] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  useEffect(() => { setRes(null); setErr(''); }, [pid]);
-
-  async function run(text) {
-    setBusy(true); setErr('');
-    const t0 = performance.now();
-    try {
-      const rows = await api.get(`/api/patients/${pid}/memories?q=${encodeURIComponent(text)}&limit=8`);
-      setRes({ q: text, rows, ms: Math.round(performance.now() - t0), words: [...new Set(text.toLowerCase().match(/[a-z]{3,}/g) || [])] });
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  }
-
-  return (
-    <Card className="p-5 space-y-4">
-      <div>
-        <p className="font-display text-xl font-bold">Ask the memory engine</p>
-        <p className="text-sm text-muted">Type a few words. The engine returns the memories that match, with where each one came from. This is keyword search today.</p>
-      </div>
-      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); run(q); }}>
-        <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="for example: what helps when she is upset" aria-label="Search memories" />
-        <Btn type="submit" disabled={busy}>{busy ? 'Searching…' : 'Search'}</Btn>
-      </form>
-      <div className="flex flex-wrap gap-2">{SAMPLES.map((s) => <button key={s} type="button" className="rounded-full border border-line bg-sand px-3 py-1 text-sm font-semibold text-muted hover:text-ink" onClick={() => { setQ(s); run(s); }}>{s}</button>)}</div>
-      {err && <Notice tone="terra">{err}</Notice>}
-      {res && (
-        <div className="space-y-3">
-          <p className="text-sm text-muted">{res.rows.length} memor{res.rows.length === 1 ? 'y' : 'ies'} in {res.ms} ms{res.words.length ? ` for ${res.words.map((w) => `“${w}”`).join(', ')}` : ' (no words: showing the most confident)'}</p>
-          {res.rows.map((m) => (
-            <div key={m.id} className="rounded-xl border border-line bg-card p-4">
-              <p>{m.text}</p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <Chip tone="terra">{m.kind}</Chip><Chip>{`Tier ${m.tier}`}</Chip><Chip>{`${Math.round(m.confidence * 100)}% confident`}</Chip>
-                {m.sources.map((s, i) => <Chip key={i} tone="sage">{`from ${String(s.table).replace(/_/g, ' ')}${s.note ? `: ${s.note}` : ''}`}</Chip>)}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
-  );
-}
-
 export default function Showcase({ me, onSignOut }) {
   const list = useAsync(() => api.get('/api/admin/patients'), []);
   const patients = list.data || [];
@@ -169,6 +122,7 @@ export default function Showcase({ me, onSignOut }) {
           {current ? <Pipeline pid={current} tick={tick} /> : <Card className="p-8 text-center text-muted">Create a patient account first.</Card>}
         </section>
 
+        {current && <Teach pid={current} />}
         {current && <Search pid={current} />}
         <p className="text-xs text-muted text-center">This page shows the selected patient's records on screen. Use a demo patient when presenting.</p>
       </div>

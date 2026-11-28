@@ -104,3 +104,87 @@ export async function history(id) {
   const events = (await q(`SELECT memory_id, ts, action, actor, detail FROM memory_events WHERE memory_id IN (${ph}) ORDER BY ts, id`, ids)).rows;
   return { versions, events };
 }
+
+// ---------- milestone 2: candidates, reinforcement, feedback ----------
+
+// A statement proposed from what someone said or wrote. It waits for a person; it is never used in answers until confirmed.
+export function addCandidate(input, { proposesId = null, note = null, speaker = 'patient' } = {}) {
+  const m = validateMemory(input);
+  const tier = inheritTier(m.tier, m.sources);
+  return tx(async (c) => {
+    const row = (await c.query(
+      `INSERT INTO memories (patient_id, kind, predicate, subject_type, subject_id, text, tier, confidence, status, valid_from, proposed_supersedes_id, review_note, speaker, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'candidate', now(), $9, $10, $11, $12) RETURNING *`,
+      [m.patientId, m.kind, m.predicate, m.subjectType, m.subjectId, m.text, tier, m.confidence, proposesId, note, speaker, m.createdBy])).rows[0];
+    for (const s of m.sources) {
+      await c.query('INSERT INTO memory_sources (memory_id, source_table, source_id, tier, note) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING', [row.id, s.table, s.id, s.tier, s.note]);
+    }
+    await event(c, row.id, 'proposed', m.createdBy, proposesId ? `would replace #${proposesId}` : `${m.kind}/${m.predicate}`);
+    return row;
+  });
+}
+
+// A person says "yes, that is right". If it was proposed as an update, the old version is closed and kept in the history.
+export function confirmCandidate(id, actor) {
+  return tx(async (c) => {
+    const cand = (await c.query("SELECT * FROM memories WHERE id=$1 AND status='candidate' FOR UPDATE", [id])).rows[0];
+    if (!cand) throw new MemoryError('not_candidate', 409);
+    let supersedes = null;
+    if (cand.proposed_supersedes_id) {
+      const old = (await c.query("SELECT id FROM memories WHERE id=$1 AND status='active' FOR UPDATE", [cand.proposed_supersedes_id])).rows[0];
+      if (old) {
+        await c.query("UPDATE memories SET status='superseded', valid_to=now() WHERE id=$1", [old.id]);
+        await event(c, old.id, 'superseded', actor, 'replaced by a confirmed update');
+        supersedes = old.id;
+      }
+    }
+    const row = (await c.query(
+      "UPDATE memories SET status='active', supersedes_id=$2, valid_from=now(), confidence=GREATEST(confidence, 0.9), proposed_supersedes_id=NULL WHERE id=$1 RETURNING *", [id, supersedes])).rows[0];
+    await c.query("INSERT INTO memory_feedback (memory_id, signal, actor) VALUES ($1,'confirmed',$2)", [id, actor]);
+    await event(c, id, 'confirmed', actor, supersedes ? `replaces #${supersedes}` : null);
+    return row;
+  });
+}
+
+// "No, that is not right." The statement is kept as rejected so it is not proposed again.
+export function rejectCandidate(id, actor) {
+  return tx(async (c) => {
+    const r = await c.query("UPDATE memories SET status='rejected', valid_to=now() WHERE id=$1 AND status='candidate' RETURNING *", [id]);
+    if (!r.rows.length) throw new MemoryError('not_candidate', 409);
+    await event(c, id, 'rejected', actor);
+    return r.rows[0];
+  });
+}
+
+// The same fact came up again from a trusted source: a little more confidence, and one more source.
+export function reinforce(id, actor, source, bump = 0.02) {
+  return tx(async (c) => {
+    const r = await c.query("UPDATE memories SET confidence=LEAST(0.99, confidence + $2) WHERE id=$1 AND status='active' RETURNING *", [id, bump]);
+    if (!r.rows.length) return null;
+    if (source) await c.query('INSERT INTO memory_sources (memory_id, source_table, source_id, tier, note) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING', [id, source.table, source.id ?? null, source.tier ?? 1, source.note ?? null]);
+    await event(c, id, 'reinforced', actor, 'mentioned again');
+    return r.rows[0];
+  });
+}
+
+// Feedback on a memory that was used. "wrong" takes it out of use and keeps it so it is not proposed again.
+export function addFeedback(memoryId, signal, actor, note = null) {
+  return tx(async (c) => {
+    const m = (await c.query("SELECT id FROM memories WHERE id=$1 AND status='active' FOR UPDATE", [memoryId])).rows[0];
+    if (!m) throw new MemoryError('not_active', 409);
+    await c.query('INSERT INTO memory_feedback (memory_id, signal, actor, note) VALUES ($1,$2,$3,$4)', [memoryId, signal, actor, note ? String(note).slice(0, 300) : null]);
+    if (signal === 'wrong') await c.query("UPDATE memories SET status='rejected', valid_to=now() WHERE id=$1", [memoryId]);
+    if (signal === 'confirmed') await c.query('UPDATE memories SET confidence=GREATEST(confidence, 0.95) WHERE id=$1', [memoryId]);
+    await event(c, memoryId, `feedback_${signal}`, actor);
+    return { memoryId, signal };
+  });
+}
+
+// These memories were used in an answer.
+export async function touchUsed(ids) {
+  const list = [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!list.length) return 0;
+  const ph = list.map((_, i) => `$${i + 1}`).join(',');
+  await q(`UPDATE memories SET use_count = use_count + 1, last_used_at = now() WHERE id IN (${ph}) AND status='active'`, list);
+  return list.length;
+}

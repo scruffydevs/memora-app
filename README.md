@@ -126,3 +126,19 @@ The portfolio is written by an AI model through OpenRouter when `OPENROUTER_API_
 `anthropic/claude-haiku-5.5`), and by a plain template without one. Names, places and dates are masked first (the Gate, plus a rule that masks capitalised words
 in free text), the exact text sent is kept as a receipt, and the names are restored in the reply. Set `PORTFOLIO_AI=off` to switch the AI writer off.
 Prototype: synthetic or volunteer data only.
+
+## The adaptive memory layer (Memora Core, milestone 2)
+
+Our own memory engine, with the useful ideas of tools like Mem0 and the safety a patient file needs. Everything lives in `src/memory/`.
+
+- **Ingest.** Diary text (a patient's words or a caregiver's note) is read by a model into a few short statements. Names are masked first, every
+  statement must be mostly made of the note's own words, and each is compared with what is already known: new, already known (strengthened), or in
+  conflict (for example "dislikes coffee" next to "likes coffee").
+- **Who is trusted.** A caregiver's or the team's note is added as a memory. What a **patient** says becomes a **candidate** that waits for a person to
+  confirm or reject it (Memory tab, "To review"). Candidates are never used in answers, and a rejected statement is not proposed again.
+- **Context.** `engine.context()` gives an assistant the memories for a question, ranked by match x trust x recency x use x feedback, with the reasons.
+  Events fade with age, preferences do not. How to talk with them is always included. Tier 0 is never included.
+- **Feedback.** "helpful", "unhelpful", "wrong" and "confirmed" change the ranking; "wrong" takes a memory out of use. Memories cited in an answer rise a little.
+- **Answers.** `/api/ask` now draws on this context (and diary entries), cites memories as `[M12]`, and still answers "I don't know." without a valid citation.
+- **Without an AI key** nothing is read from the diary (it still saves). Embeddings and meaning-based search are the next milestone.
+- The backend showcase (`/admin/showcase`) has a "Teach the memory engine" box and shows the ranked context with scores and reasons.

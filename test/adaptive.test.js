@@ -1,0 +1,306 @@
+// Memora Core, milestone 2: reading diary text into memories, candidates and review, reinforcement, adaptive ranking, feedback,
+// and the answer path that now draws on the memory engine. A fake model stands in for the AI service.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+
+process.env.DB_DRIVER = 'pglite';
+process.env.ADMIN_EMAIL = 'admin@memora.test';
+process.env.ADMIN_PASSWORD = 'correct horse battery';
+process.env.OPENROUTER_API_KEY = ''; // tests never call a real AI service
+process.env.PORTFOLIO_AI = 'off';
+
+const { pool, q } = await import('../src/db.js');
+const { runMigrations } = await import('../src/migrate.js');
+const { bootstrapAdmin } = await import('../src/bootstrap.js');
+const { createApp } = await import('../src/app.js');
+const { resetRateLimits } = await import('../src/auth.js');
+const { engine, _setModelForTests } = await import('../src/memory/engine.js');
+const { extractCandidates } = await import('../src/memory/ingest.js');
+const { adaptiveScore } = await import('../src/memory/context.js');
+const { answerQuestion } = await import('../src/ask.js');
+const { tokens, jaccard, grounded } = await import('../src/memory/text.js');
+
+let server; let base;
+before(async () => {
+  await runMigrations(); await bootstrapAdmin();
+  server = createApp().listen(0);
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(async () => { server.close(); await pool.end(); });
+
+const client = () => {
+  let cookie = '';
+  return async (method, path, body) => {
+    const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const sc = r.headers.get('set-cookie'); if (sc) { const c = sc.split(';')[0]; cookie = c.endsWith('=') ? '' : c; }
+    const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not json */ }
+    return { status: r.status, json };
+  };
+};
+const admin = client(); const alice = client(); const bob = client();
+let P; let P2; let meera;
+const url = (p, id = P.id) => `/api/patients/${id}${p}`;
+const activeTexts = async (forModel = false, id = P.id) => (await engine.search(id, { limit: 200, forModel })).map((m) => m.text);
+
+// A model that says whatever it is told to, and remembers what it was sent.
+let sent = [];
+const say = (memories) => { _setModelForTests(async (messages) => { sent.push(messages); return JSON.stringify({ memories }); }); };
+const newEntry = async (text, tier = 1, id = P.id) => (await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now(), $2, 'typed', $3) RETURNING id", [id, text, tier])).rows[0].id;
+
+test('setup: patients, a caregiver, a known contact and a profile', async () => {
+  resetRateLimits();
+  await admin('POST', '/api/auth/login', { email: 'admin@memora.test', password: 'correct horse battery' });
+  P = (await admin('POST', '/api/admin/patients', { name: 'Lakshmi Devi' })).json;
+  P2 = (await admin('POST', '/api/admin/patients', { name: 'Other Patient' })).json;
+  await alice('POST', '/api/auth/signup', { name: 'Alice', email: 'alice@x.test', password: 'alice long password' });
+  const code = (await admin('POST', `/api/admin/patients/${P.id}/codes`, {})).json.code;
+  await alice('POST', '/api/auth/connect', { code });
+  await bob('POST', '/api/auth/signup', { name: 'Bob', email: 'bob@x.test', password: 'bob long password!' });
+  meera = (await admin('POST', url('/contacts'), { name: 'Meera', relationship: 'Daughter' })).json;
+  const prof = (await admin('GET', url('/profile'))).json.profile;
+  assert.equal((await admin('PUT', url('/profile'), { ...prof, language: 'Kannada', communication: 'Short sentences and a calm voice', calming: ['quiet music'], likes: ['filter coffee'], background: 'A retired teacher' })).status, 200);
+  assert.ok((await activeTexts()).some((t) => /quiet music/.test(t)), 'the profile became memories');
+});
+
+test('text helpers: similarity ignores filler words, and grounding checks a statement against its source', () => {
+  assert.ok(jaccard(tokens('Likes filter coffee'), tokens('She loves filter coffee')) >= 0.99);
+  assert.ok(jaccard(tokens('Likes tea'), tokens('Dislikes tea')) >= 0.99, 'opposites share their object');
+  assert.ok(jaccard(tokens('The patient likes filter coffee.'), tokens('Likes filter coffee')) >= 0.99, 'the words "the patient" do not hide a duplicate');
+  assert.equal(grounded('Had tea with Meera', 'We had tea with Meera in the garden'), 1);
+  assert.ok(grounded('Loves swimming in the sea', 'We had tea in the garden') < 0.5);
+});
+
+test('extraction masks names going out, restores them coming back, and drops statements the text never said', async () => {
+  sent = [];
+  say([
+    { text: 'PERSON_1 visited on Sunday and they had tea', kind: 'event', predicate: 'event', about: 'PERSON_1' },
+    { text: 'Loves swimming in the sea', kind: 'preference', predicate: 'likes', about: 'patient' },
+    { text: 'x', kind: 'fact', predicate: 'event', about: 'patient' },
+    { text: 'Likes marigolds', kind: 'nonsense', predicate: 'invented', about: 'patient' },
+  ]);
+  const model = async (m) => { sent.push(m); return JSON.stringify({ memories: [
+    { text: 'PERSON_1 visited on Sunday and they had tea', kind: 'event', predicate: 'event', about: 'PERSON_1' },
+    { text: 'Loves swimming in the sea', kind: 'preference', predicate: 'likes', about: 'patient' },
+    { text: 'Likes marigolds', kind: 'nonsense', predicate: 'invented', about: 'patient' },
+  ] }); };
+  const text = 'Meera visited on Sunday and we had tea. She likes marigolds.';
+  const out = await extractCandidates(text, { callModel: model, contacts: [{ id: meera.id, name: 'Meera' }], patientName: 'Lakshmi Devi' });
+  assert.ok(!JSON.stringify(sent).includes('Meera'), 'the name never leaves');
+  assert.ok(JSON.stringify(sent[0]).includes('PERSON_1'));
+  assert.equal(out.length, 2, 'the made-up statement is dropped');
+  assert.equal(out[0].text, 'Meera visited on Sunday and they had tea', 'the name is restored');
+  assert.equal(out[0].subjectType, 'contact');
+  assert.equal(out[0].subjectId, meera.id);
+  assert.equal(out[1].kind, 'fact', 'an unknown kind falls back to fact');
+  assert.equal(out[1].predicate, 'event', 'an unknown predicate falls back to event');
+});
+
+test('what a patient says waits for a caregiver; confirming it makes it a memory, rejecting it keeps it from coming back', async () => {
+  say([{ text: 'Meera visited on Sunday and they had tea', kind: 'event', predicate: 'event', about: 'PERSON_1' }, { text: 'Likes filter coffee', kind: 'preference', predicate: 'likes', about: 'patient' }]);
+  const id = await newEntry('Meera visited on Sunday and we had tea. I like filter coffee.');
+  const out = await engine.ingestEntry(id, { speaker: 'patient' });
+  assert.equal(out.candidates, 1, 'the new fact is a candidate');
+  assert.equal(out.duplicates, 1, 'a fact we already hold adds nothing when the patient repeats it');
+  assert.ok(!(await activeTexts()).some((t) => /visited on Sunday/.test(t)), 'a candidate is not a memory yet');
+  assert.ok(!(await engine.search(P.id, { query: 'Meera Sunday', forModel: true })).length, 'and cannot be found by a model-facing search');
+
+  const cand = (await engine.candidates(P.id))[0];
+  assert.equal(cand.speaker, 'patient');
+  assert.ok(Number(cand.confidence) < 0.5);
+  assert.deepEqual(cand.sources.map((s) => s.table), ['entries']);
+
+  const done = await engine.confirm(cand.id, 'Alice');
+  assert.equal(done.status, 'active');
+  assert.ok(done.confidence >= 0.9, 'a person confirming raises the trust');
+  assert.ok((await activeTexts()).some((t) => /visited on Sunday/.test(t)));
+  await assert.rejects(() => engine.confirm(cand.id, 'Alice'), /not_candidate/);
+
+  // the other path: a statement a person rejects is not proposed again
+  say([{ text: 'Is afraid of dogs', kind: 'fact', predicate: 'trigger', about: 'patient' }]);
+  const id2 = await newEntry('She said she is afraid of dogs.');
+  await engine.ingestEntry(id2, { speaker: 'patient' });
+  const c2 = (await engine.candidates(P.id)).find((c) => /dogs/.test(c.text));
+  await engine.reject(c2.id, 'Alice');
+  assert.ok(!(await engine.candidates(P.id)).some((c) => /dogs/.test(c.text)));
+  const again = await engine.ingestEntry(await newEntry('She said she is afraid of dogs.'), { speaker: 'patient' });
+  assert.equal(again.candidates, 0, 'rejected before, so not proposed again');
+  assert.equal(again.duplicates, 1);
+});
+
+test('a caregiver\'s note is added straight away, mentioning it again strengthens it, and a conflict waits for review', async () => {
+  say([{ text: 'Enjoys watching the birds in the garden', kind: 'preference', predicate: 'likes', about: 'patient' }]);
+  let out = await engine.ingestEntry(await newEntry('Enjoys watching the birds in the garden every morning.'), { speaker: 'caregiver', actor: 'Alice' });
+  assert.equal(out.added, 1);
+  const mem = (await engine.search(P.id, { query: 'birds' }))[0];
+  assert.equal(mem.status, 'active');
+  assert.equal(Number(mem.confidence), 0.75);
+
+  out = await engine.ingestEntry(await newEntry('She enjoys watching the birds in the garden.'), { speaker: 'caregiver', actor: 'Alice' });
+  assert.equal(out.reinforced, 1);
+  assert.equal(out.added, 0);
+  const after = (await engine.search(P.id, { query: 'birds' }))[0];
+  assert.ok(Number(after.confidence) > 0.75, 'trust rose');
+  assert.equal(after.sources.filter((s) => s.table === 'entries').length, 2, 'and it now has two sources');
+  assert.ok((await engine.history(mem.id)).events.some((e) => e.action === 'reinforced'));
+
+  // opposite of something we hold: never overwritten silently
+  say([{ text: 'Dislikes filter coffee', kind: 'preference', predicate: 'dislikes', about: 'patient' }]);
+  out = await engine.ingestEntry(await newEntry('Dislikes filter coffee, said Alice.'), { speaker: 'caregiver', actor: 'Alice' });
+  assert.equal(out.candidates, 1);
+  assert.equal(out.items[0].action, 'conflict');
+  const conflict = (await engine.candidates(P.id)).find((c) => /Dislikes filter coffee/.test(c.text));
+  assert.match(conflict.review_note, /conflicts with #\d+/);
+  assert.match(conflict.conflict_text, /filter coffee/i, 'the reviewer sees what it conflicts with');
+  assert.ok((await activeTexts()).some((t) => /^Likes filter coffee/.test(t)), 'the old memory is untouched');
+});
+
+test('the privacy tier of the note carries over: a Tier 0 note never reaches a model-facing search', async () => {
+  say([{ text: 'Keeps a private diary under the mattress', kind: 'fact', predicate: 'habit', about: 'patient' }]);
+  await engine.ingestEntry(await newEntry('Keeps a private diary under the mattress.', 0), { speaker: 'caregiver', actor: 'Alice' });
+  const m = (await engine.search(P.id, { query: 'mattress' }))[0];
+  assert.equal(m.tier, 0);
+  assert.equal((await engine.search(P.id, { query: 'mattress', forModel: true })).length, 0);
+  assert.equal((await engine.context(P.id, { query: 'mattress diary', forModel: true })).memories.length, 0);
+  assert.equal((await engine.context(P.id, { query: 'mattress diary', forModel: false })).memories.length, 1, 'people can still see it');
+});
+
+test('with no AI service the diary still saves and nothing is read from it', async () => {
+  _setModelForTests(null);
+  const out = await engine.ingestEntry(await newEntry('A note nobody reads yet.'), { speaker: 'caregiver' });
+  assert.equal(out.skipped, 'ai_off');
+  _setModelForTests(async () => 'this is not json');
+  assert.equal((await engine.ingestEntry(await newEntry('Another note.'), { speaker: 'caregiver' })).skipped, 'unreadable');
+  _setModelForTests(async () => { throw new Error('LLM_ERROR 500'); });
+  assert.equal((await engine.ingestEntry(await newEntry('One more note.'), { speaker: 'caregiver' })).skipped, 'reader_failed');
+});
+
+test('the ranking adapts: recent beats old, helpful beats unhelpful, and the reasons are given in words', () => {
+  const now = Date.now();
+  const row = (o) => ({ text: 'Walked in the garden', kind: 'event', confidence: 0.9, valid_from: new Date(now - 1 * 864e5).toISOString(), use_count: 0, score: 1, ...o });
+  const ctx = { maxRank: 1, words: ['garden'], now };
+  const fresh = adaptiveScore(row({}), ctx);
+  const old = adaptiveScore(row({ valid_from: new Date(now - 90 * 864e5).toISOString() }), ctx);
+  assert.ok(fresh.score > old.score * 3, 'an old event fades');
+  const fact = adaptiveScore(row({ kind: 'preference', valid_from: new Date(now - 900 * 864e5).toISOString() }), ctx);
+  assert.ok(fact.score >= fresh.score * 0.99, 'a preference does not fade');
+  const good = adaptiveScore(row({ kind: 'fact' }), { ...ctx, fb: { helpful: 3 } });
+  const bad = adaptiveScore(row({ kind: 'fact' }), { ...ctx, fb: { unhelpful: 2 } });
+  const plain = adaptiveScore(row({ kind: 'fact' }), ctx);
+  assert.ok(good.score > plain.score && plain.score > bad.score);
+  assert.ok(good.why.some((w) => /helpful 3 times/.test(w)));
+  assert.ok(bad.why.some((w) => /unhelpful 2 times/.test(w)));
+  assert.ok(old.why.some((w) => /days old, fades/.test(w)));
+  const used = adaptiveScore(row({ kind: 'fact', use_count: 4 }), ctx);
+  assert.ok(used.score > plain.score && used.why.includes('used 4 times'));
+  assert.ok(adaptiveScore(row({ kind: 'fact', confidence: 0.4 }), ctx).why.includes('low trust'));
+});
+
+test('context: limited, within a budget, always carries how to talk with them, and shows why each memory was chosen', async () => {
+  for (const t of ['Likes walking in the garden after breakfast', 'Likes the garden at dusk', 'Watered the garden roses today']) {
+    await engine.add({ patientId: P.id, kind: t.startsWith('Watered') ? 'event' : 'preference', predicate: t.startsWith('Watered') ? 'event' : 'likes', text: t, tier: 1, reason: 'test' }, 'Test');
+  }
+  const ctx = await engine.context(P.id, { query: 'garden', limit: 2 });
+  assert.equal(ctx.memories.length, 2);
+  assert.ok(ctx.dropped >= 1);
+  assert.ok(ctx.memories.every((m) => m.score > 0 && m.why.some((w) => w.startsWith('matches garden'))));
+  assert.ok(ctx.memories[0].score >= ctx.memories[1].score);
+  assert.ok(ctx.essentials.some((m) => /calm voice/.test(m.text)), 'the way to talk with them is always included');
+  assert.ok(ctx.essentials.every((m) => m.tier >= 1), 'and never a Tier 0 memory for a model');
+  assert.ok(!ctx.memories.some((m) => ctx.essentials.some((e) => e.id === m.id)), 'nothing twice');
+  const tight = await engine.context(P.id, { query: 'garden', limit: 8, budgetChars: 30 });
+  assert.equal(tight.memories.length, 1, 'a tight budget keeps the best one');
+  assert.equal((await engine.context(P.id, { query: 'zebra quantum' })).matched, 0, 'no match is honest, not a guess');
+});
+
+test('feedback: helpful lifts a memory, wrong removes it for good, confirmed raises trust; only on active memories', async () => {
+  const a = await engine.add({ patientId: P.id, kind: 'preference', predicate: 'likes', text: 'Likes jasmine tea in the evening', tier: 1, reason: 'test' }, 'Test');
+  const b = await engine.add({ patientId: P.id, kind: 'preference', predicate: 'likes', text: 'Likes jasmine flowers in the evening', tier: 1, reason: 'test' }, 'Test');
+  const before = (await engine.context(P.id, { query: 'jasmine evening' })).memories;
+  const idOf = (list, id) => list.find((m) => m.id === String(id) || m.id === id);
+  const scoreBefore = idOf(before, a.id).score;
+  await engine.feedback(a.id, 'helpful', 'Alice'); await engine.feedback(a.id, 'helpful', 'Alice');
+  await engine.feedback(b.id, 'unhelpful', 'Alice');
+  const after = (await engine.context(P.id, { query: 'jasmine evening' })).memories;
+  assert.ok(idOf(after, a.id).score > scoreBefore);
+  assert.equal(after[0].id, a.id, 'the helpful one now leads');
+  assert.ok(idOf(after, b.id).why.some((w) => /unhelpful/.test(w)));
+
+  await engine.feedback(b.id, 'confirmed', 'Alice');
+  assert.ok(Number((await engine.search(P.id, { query: 'jasmine flowers' }))[0].confidence) >= 0.95);
+
+  await engine.feedback(a.id, 'wrong', 'Alice', 'not true any more');
+  assert.ok(!(await activeTexts()).some((t) => /jasmine tea/.test(t)), 'wrong takes it out of use');
+  await assert.rejects(() => engine.feedback(a.id, 'helpful', 'Alice'), /not_active/);
+  assert.ok((await engine.history(a.id)).events.some((e) => e.action === 'feedback_wrong'));
+  assert.ok(!JSON.stringify((await engine.history(a.id)).events).includes('not true any more'), 'a feedback note never goes into the event trail');
+});
+
+test('the answer path draws on the memory engine, cites memories, learns from use, and keeps Tier 0 out', async () => {
+  await engine.add({ patientId: P.id, kind: 'routine', predicate: 'habit', text: 'Has tea on the veranda at four every afternoon', tier: 1, reason: 'test' }, 'Test');
+  const mem = (await engine.search(P.id, { query: 'veranda' }))[0];
+  let seen;
+  const model = async (messages) => { seen = messages; return `She has tea on the veranda at four. [M${mem.id}]`; };
+  const out = await answerQuestion({ patientId: P.id, question: 'Where does she have tea in the afternoon?' }, { callModel: model });
+  assert.match(out.answer, /veranda/);
+  assert.deepEqual(out.citations, [`M${mem.id}`]);
+  assert.deepEqual(out.used.memories, [Number(mem.id)]);
+  assert.ok(seen[1].content.includes(`[M${mem.id}]`));
+  assert.ok(!seen[1].content.includes('private diary'), 'Tier 0 is never in the context');
+  assert.ok(!seen[1].content.includes('Meera') && !seen[1].content.includes('Lakshmi'), 'names are masked');
+  assert.equal((await engine.search(P.id, { query: 'veranda' }))[0].use_count, 1, 'a cited memory is marked as used');
+
+  // no citation, no claim; a citation to something that was not shown, no claim
+  assert.equal((await answerQuestion({ patientId: P.id, question: 'Where does she have tea?' }, { callModel: async () => 'On the veranda.' })).answer, "I don't know.");
+  assert.equal((await answerQuestion({ patientId: P.id, question: 'Where does she have tea?' }, { callModel: async () => 'On the roof. [M999999]' })).answer, "I don't know.");
+  assert.equal((await engine.search(P.id, { query: 'veranda' }))[0].use_count, 1, 'a rejected answer does not count as use');
+  // nothing relevant at all
+  assert.equal((await answerQuestion({ patientId: P.id, question: 'zebra quantum physics' }, { callModel: model })).reason, 'no_match');
+  // a dry run sends nothing
+  const dry = await answerQuestion({ patientId: P.id, question: 'tea veranda', dryRun: true }, { callModel: model });
+  assert.equal(dry.receipt.dry_run, true);
+  assert.equal(dry.answer, null);
+});
+
+test('routes: review, feedback and context, with the right people allowed', async () => {
+  say([{ text: 'Likes listening to the radio in the kitchen', kind: 'preference', predicate: 'likes', about: 'patient' }]);
+  resetRateLimits();
+  // the ingest route: a patient's words wait, a caregiver's are added
+  let r = await alice('POST', url('/memories/ingest'), { text: 'I like listening to the radio in the kitchen', speaker: 'patient' });
+  assert.equal(r.status, 201);
+  assert.equal(r.json.candidates, 1);
+  assert.equal((await bob('POST', url('/memories/ingest'), { text: 'x', speaker: 'patient' })).status, 403);
+  assert.equal((await alice('POST', url('/memories/ingest'), { text: '   ' })).status, 400);
+
+  const list = await alice('GET', url('/memories/candidates'));
+  assert.equal(list.status, 200);
+  const cand = list.json.find((c) => /radio/.test(c.text));
+  assert.ok(cand);
+  assert.equal((await bob('GET', url('/memories/candidates'))).status, 403);
+  assert.equal((await bob('POST', `/api/memories/${cand.id}/confirm`)).status, 403, 'a stranger cannot review');
+  assert.equal((await alice('POST', `/api/memories/${cand.id}/confirm`)).status, 200);
+  assert.equal((await alice('POST', `/api/memories/${cand.id}/confirm`)).status, 409);
+
+  assert.equal((await alice('POST', `/api/memories/${cand.id}/feedback`, { signal: 'helpful' })).status, 200);
+  assert.equal((await alice('POST', `/api/memories/${cand.id}/feedback`, { signal: 'bogus' })).status, 400);
+
+  // the context preview is for the team: it can show Tier 0, so carers do not get it
+  r = await admin('GET', url('/memory-context?q=radio%20kitchen'));
+  assert.equal(r.status, 200);
+  assert.ok(r.json.memories[0].why.length && r.json.memories[0].score > 0);
+  assert.equal((await alice('GET', url('/memory-context?q=radio'))).status, 403);
+  assert.ok((await admin('GET', url('/memory-context?q=mattress&for=people'))).json.memories.some((m) => /mattress/.test(m.text)));
+  assert.equal((await admin('GET', url('/memory-context?q=mattress'))).json.memories.length, 0);
+});
+
+test('a voice entry saved through the diary is read in the background and its candidates wait for review', async () => {
+  say([{ text: 'Wants to visit the temple on Friday', kind: 'event', predicate: 'plan', about: 'patient' }]);
+  const r = await alice('POST', '/api/entries', { patientId: P.id, text: 'I want to visit the temple on Friday', source: 'voice' });
+  assert.equal(r.status, 201);
+  let found;
+  for (let i = 0; i < 40 && !found; i++) { await new Promise((ok) => setTimeout(ok, 50)); found = (await engine.candidates(P.id)).find((c) => /temple/.test(c.text)); }
+  assert.ok(found, 'the voice entry became a candidate');
+  assert.equal(found.speaker, 'patient');
+  const feed = (await admin('GET', '/api/admin/showcase/activity')).json.map((e) => e.text).join(' | ');
+  assert.match(feed, /Diary entry read: 1 waiting for review/);
+  _setModelForTests();
+});

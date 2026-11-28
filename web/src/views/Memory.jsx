@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '../api.js';
 import { Btn, Card, Chip, Field, H2, Notice, dateTime, useAsync } from '../ui.jsx';
+import Candidates from './Candidates.jsx';
 
 const KINDS = ['fact', 'preference', 'routine', 'relationship', 'observation', 'event'];
 const TIER = { 0: ['Tier 0: never sent to AI', 'terra'], 1: ['Tier 1: masked before AI', 'gold'], 2: ['Tier 2: sent as written', 'sage'] };
@@ -117,6 +118,7 @@ export default function Memory({ pid }) {
         <Btn onClick={() => setAdding((a) => !a)}>{adding ? 'Close' : '+ Add a memory'}</Btn>
       </div>
       {msg && <Notice tone={msg.tone}>{msg.t}</Notice>}
+      <Candidates pid={pid} onChanged={reload} />
 
       {adding && (
         <Card className="p-5 space-y-4 border-terra/40">

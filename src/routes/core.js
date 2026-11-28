@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { q } from '../db.js';
 import { wrap } from '../util.js';
 import { answerQuestion } from '../ask.js';
+import { engine } from '../memory/engine.js';
 
 const r = Router();
 
@@ -32,6 +33,8 @@ r.post('/entries', wrap(async (req, res) => {
     const alts = [c.name, first].filter(Boolean).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
     if (new RegExp(`\\b(${alts})\\b`, 'i').test(text)) await q('INSERT INTO entry_contacts (entry_id, contact_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [row.id, c.id]);
   }
+  // Read the note into memories in the background. A voice entry is the patient speaking; typed notes are a caregiver's or the team's.
+  void engine.onEntrySaved(row.id, source === 'voice' ? 'patient' : (req.user.role === 'admin' ? 'team' : 'caregiver'));
   res.status(201).json(row);
 }));
 

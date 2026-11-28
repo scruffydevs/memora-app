@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { wrap } from '../util.js';
-import { requireAdmin, audit } from '../auth.js';
+import { q } from '../db.js';
+import { requireAdmin, audit, rateLimit } from '../auth.js';
 import { engine, MemoryError } from '../memory/engine.js';
 
 const r = Router(); // patient scope is checked by guardPatient on /patients/:id, record scope by guardResource on /memories/:id
@@ -53,6 +54,43 @@ r.post('/patients/:id/memories/rebuild', requireAdmin, mem(async (req, res) => {
   const out = await engine.rebuild(Number(req.params.id), req.user.name);
   await audit(req.user.id, 'memory_rebuild', Number(req.params.id), `created ${out.created}, replaced ${out.superseded}, unchanged ${out.unchanged}`);
   res.json(out);
+}));
+
+// ---------- milestone 2: the adaptive layer ----------
+
+// What the engine would hand an assistant for a question, with the score and reasons for each memory. Team only: it can show Tier 0.
+r.get('/patients/:id/memory-context', requireAdmin, mem(async (req, res) => {
+  res.json(await engine.context(Number(req.params.id), { query: String(req.query.q || ''), forModel: req.query.for !== 'people', limit: Math.min(Number(req.query.limit) || 8, 20) }));
+}));
+
+// Read something someone said or wrote into memories. A patient's words wait for a caregiver; a caregiver's or the team's are added.
+r.post('/patients/:id/memories/ingest', rateLimit((req) => `ingest|${req.user.id}`, { max: 20, windowMs: 60 * 1000 }), mem(async (req, res) => {
+  const id = Number(req.params.id);
+  const text = String(req.body?.text || '').trim().slice(0, 2000);
+  if (!text) throw new MemoryError('text_required');
+  const speaker = req.body?.speaker === 'patient' ? 'patient' : (req.user.role === 'admin' ? 'team' : 'caregiver');
+  const entry = (await q('INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now(), $2, $3, 1) RETURNING id', [id, text, speaker === 'patient' ? 'voice' : 'typed'])).rows[0];
+  res.status(201).json(await engine.ingestEntry(entry.id, { speaker, actor: req.user.name }));
+}));
+
+r.get('/patients/:id/memories/candidates', mem(async (req, res) => res.json(await engine.candidates(Number(req.params.id)))));
+
+r.post('/memories/:id/confirm', mem(async (req, res) => {
+  const m = await engine.confirm(Number(req.params.id), req.user.name);
+  await audit(req.user.id, 'memory_confirmed', Number(m.patient_id), `#${m.id}`);
+  res.json(m);
+}));
+r.post('/memories/:id/reject', mem(async (req, res) => {
+  const m = await engine.reject(Number(req.params.id), req.user.name);
+  await audit(req.user.id, 'memory_rejected', Number(m.patient_id), `#${m.id}`);
+  res.json({ id: m.id, status: m.status });
+}));
+
+// "That was helpful", "not helpful", "that is wrong", "that is right": what the people around the patient think of a memory.
+r.post('/memories/:id/feedback', mem(async (req, res) => {
+  const signal = String(req.body?.signal || '');
+  if (!['helpful', 'unhelpful', 'wrong', 'confirmed'].includes(signal)) throw new MemoryError('bad_signal');
+  res.json(await engine.feedback(Number(req.params.id), signal, req.user.name, req.body?.note));
 }));
 
 export default r;
