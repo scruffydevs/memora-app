@@ -16,15 +16,16 @@ import Memory from './views/Memory.jsx';
 import DataOverview from './views/DataOverview.jsx';
 import Setup from './views/Setup.jsx';
 import Portfolio from './views/Portfolio.jsx';
+import Vault from './views/Vault.jsx';
 
 const TABS = [
-  ['setup', 'Onboarding'], ['portfolio', 'Portfolio'], ['data', 'Data'], ['file', 'Patient file'], ['people', 'People'], ['medicines', 'Medicines'], ['places', 'Places'], ['consent', 'Consent'],
+  ['setup', 'Onboarding'], ['portfolio', 'Portfolio'], ['vault', 'Vault'], ['data', 'Data'], ['file', 'Patient file'], ['people', 'People'], ['medicines', 'Medicines'], ['places', 'Places'], ['consent', 'Consent'],
   ['connections', 'Connections'], ['memory', 'Memory'], ['watch', 'Watch'], ['live', 'Live'], ['observations', 'Observations'], ['logs', 'Logs'],
 ];
 
 // The Memora team's page for one patient: complete the profiling here. Caregivers see it read-only.
 export default function AdminPatient({ me, pid, onSignOut }) {
-  const [tab, setTab] = useState('data');
+  const [tab, setTab] = useState('vault');
   const info = useAsync(() => api.get(`/api/patients/${pid}/profile`), [pid]);
   const intake = useAsync(() => api.get(`/api/patients/${pid}/intake`), [pid]);
   // A patient whose onboarding is not finished opens on it.
@@ -33,6 +34,7 @@ export default function AdminPatient({ me, pid, onSignOut }) {
   const views = {
     setup: <Setup pid={pid} go={setTab} />,
     portfolio: <Portfolio pid={pid} admin go={setTab} />,
+    vault: <Vault pid={pid} go={setTab} />,
     data: <DataOverview pid={pid} go={setTab} />,
     file: <Profile pid={pid} />,
     people: <People pid={pid} />,

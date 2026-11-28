@@ -304,3 +304,43 @@ test('a voice entry saved through the diary is read in the background and its ca
   assert.match(feed, /Diary entry read: 1 waiting for review/);
   _setModelForTests();
 });
+
+test('the vault graph: every kind of note, the links between them, review flags, and team only', async () => {
+  const entryId = await newEntry('Meera brought flowers from the market today.');
+  await q('INSERT INTO entry_contacts (entry_id, contact_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [entryId, meera.id]);
+  await engine.add({ patientId: P.id, kind: 'relationship', predicate: 'relationship', text: 'Meera is her daughter and visits on Sundays', tier: 1, reason: 'test', subjectType: 'contact', subjectId: meera.id }, 'Test');
+
+  const r = await admin('GET', url('/graph'));
+  assert.equal(r.status, 200);
+  const { nodes, edges, counts } = r.json;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  assert.equal(byId.get(`patient:${P.id}`).type, 'patient');
+  assert.equal(byId.get(`patient:${P.id}`).label, 'Lakshmi Devi');
+  for (const t of ['patient', 'file', 'contact', 'folder', 'entry', 'memory']) assert.ok(counts[t] > 0, `has ${t} nodes`);
+  assert.ok(edges.every((e) => byId.has(e.source) && byId.has(e.target)), 'every link joins two nodes that exist');
+  assert.equal(new Set(nodes.map((n) => n.id)).size, nodes.length, 'no node twice');
+
+  // links that carry meaning
+  const has = (a, b, type) => edges.some((e) => e.source === a && e.target === b && (!type || e.type === type));
+  assert.ok(has(`patient:${P.id}`, `contact:${meera.id}`, 'knows'));
+  assert.ok(has(`entry:${entryId}`, `contact:${meera.id}`, 'mentions'), 'a diary entry links to the person it mentions');
+  const daughter = nodes.find((n) => n.type === 'memory' && /her daughter/.test(n.text));
+  assert.ok(has(daughter.id, `contact:${meera.id}`, 'about'), 'a memory links to the person it is about');
+  const fromProfile = nodes.find((n) => n.type === 'memory' && /quiet music/.test(n.text));
+  assert.ok(has(fromProfile.id, `file:${P.id}`, 'from'), 'a memory from the patient file links back to it');
+  const fromEntry = nodes.find((n) => n.type === 'memory' && /veranda|birds|temple|radio/.test(n.text) && edges.some((e) => e.source === n.id && e.type === 'from' && e.target.startsWith('entry:')));
+  assert.ok(fromEntry, 'a memory read from a diary entry links to that entry');
+
+  // the privacy tier is shown, and Tier 0 words are visible to the team here
+  assert.ok(nodes.some((n) => n.type === 'memory' && n.tier === 0));
+  // statements waiting for review are flagged, and what they conflict with is not spelled out in the node
+  const waiting = nodes.filter((n) => n.status === 'candidate');
+  assert.ok(waiting.length > 0 && r.json.review === waiting.length);
+  assert.ok(waiting.every((n) => !/#\d+/.test(n.meta.note || '')), 'a review note carries no memory numbers');
+
+  // team only
+  assert.equal((await alice('GET', url('/graph'))).status, 403);
+  assert.equal((await bob('GET', url('/graph'))).status, 403);
+  assert.equal((await admin('GET', url('/graph', P2.id))).status, 200);
+  assert.equal((await admin('GET', '/api/patients/99999/graph')).status, 404);
+});

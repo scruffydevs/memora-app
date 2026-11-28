@@ -17,6 +17,7 @@ import overview from './routes/overview.js';
 import daily from './routes/daily.js';
 import showcase from './routes/showcase.js';
 import onboarding from './routes/onboarding.js';
+import graph from './routes/graph.js';
 
 // Every patient-scoped request is checked here, before any route runs:
 // a caregiver only reaches patients they are actively connected to. Admins (the Memora team) reach all.
@@ -96,6 +97,7 @@ export function createApp() {
   api.use(overview);
   api.use(daily);
   api.use(onboarding);
+  api.use(graph);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use('/api', api);
 

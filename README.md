@@ -142,3 +142,11 @@ Our own memory engine, with the useful ideas of tools like Mem0 and the safety a
 - **Answers.** `/api/ask` now draws on this context (and diary entries), cites memories as `[M12]`, and still answers "I don't know." without a valid citation.
 - **Without an AI key** nothing is read from the diary (it still saves). Embeddings and meaning-based search are the next milestone.
 - The backend showcase (`/admin/showcase`) has a "Teach the memory engine" box and shows the ranked context with scores and reasons.
+
+## The vault view (team console)
+
+The **Vault** tab shows everything Memora holds about one patient the way Obsidian shows a person's notes: an explorer (people, places, medicines,
+memories, diary entries, care logs, log arena notes), the selected note with what it **links to** and what **links back** to it, and a graph of
+all of it. Memories link to the person, place or medicine they are about and to the diary entry, log or patient file they were read from;
+diary entries link to the people they mention. Green notes are statements waiting for review (confirm or reject them from the note).
+Click a note in the list or the graph, filter by kind, or show only the notes within 1 to 3 links of the selected one. Team only: it shows full text and tiers.
