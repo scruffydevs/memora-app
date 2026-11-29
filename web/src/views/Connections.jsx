@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api } from '../api.js';
 import { CodeBox } from '../Admin.jsx';
 import { Btn, Card, Chip, H2, Notice, dateTime, useAsync } from '../ui.jsx';
+import PatientAccess from './PatientAccess.jsx';
 
 // Admin: connect a caregiver with a one-time code, and end connections when the caregiver changes.
 export default function Connections({ pid }) {
@@ -19,6 +20,7 @@ export default function Connections({ pid }) {
 
   return (
     <div className="space-y-6 max-w-3xl">
+      <PatientAccess pid={pid} />
       <Card className="p-6">
         <H2 hint="Give the code to the caregiver. They create their own account, then enter it to open this patient's file. Each code works once and expires after 7 days.">Connect a caregiver</H2>
         <div className="flex flex-wrap items-center gap-2">

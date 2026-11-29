@@ -11,9 +11,9 @@ Memora: an adaptive memory layer for early-stage Alzheimer's. This repo is the w
 | `/` | Anyone | Chooses an area |
 | `/admin` | The Memora team | Creates patient accounts and **does the profiling**: patient file, people, medicines, consent, photos. Connects and changes caregivers. Can read the logs |
 | `/caregiver` | Caregivers | Reads the **patient file (read-only)** and logs: log arena, behaviour, logs. Cannot edit the profile |
-| `/admin/showcase` | The Memora team | The **backend showcase**: a live feed of what the server is doing, how data flows into the memory engine, and a memory search that shows where each memory came from. Team sign-in only |
+| `/patient` | The patient, or family | The patient's own section. Signs in with the **patient code and a PIN** the team sets (Connections tab). Shows the **Vault** (everything as linked notes), the approved portfolio, their data, and **how Memora works** (a live feed of what the server does for them, how data flows into the memory engine, and a memory search with scores and reasons). Read-only, except they can confirm or reject what is waiting for review. The team opens it for any patient with "Open the patient's view" |
 
-The Android app (`mobile/`) is for **caregivers only**. The team console and the showcase are not in its bundle, and team accounts cannot sign in from the app (the server refuses them); they use the website.
+The Android app (`mobile/`) is for **caregivers only**. The team console and the patient section are not in its bundle, and team accounts cannot sign in from the app (the server refuses them); they use the website.
 
 The split is enforced by the server, not just hidden in the interface.
 
@@ -141,12 +141,17 @@ Our own memory engine, with the useful ideas of tools like Mem0 and the safety a
 - **Feedback.** "helpful", "unhelpful", "wrong" and "confirmed" change the ranking; "wrong" takes a memory out of use. Memories cited in an answer rise a little.
 - **Answers.** `/api/ask` now draws on this context (and diary entries), cites memories as `[M12]`, and still answers "I don't know." without a valid citation.
 - **Without an AI key** nothing is read from the diary (it still saves). Embeddings and meaning-based search are the next milestone.
-- The backend showcase (`/admin/showcase`) has a "Teach the memory engine" box and shows the ranked context with scores and reasons.
+- The patient section (`/patient`, "How Memora works") shows the ranked context with scores and reasons; the team view of it also has a "Teach the memory engine" box.
 
-## The vault view (team console)
+## The vault view (patient section)
 
-The **Vault** tab shows everything Memora holds about one patient the way Obsidian shows a person's notes: an explorer (people, places, medicines,
+The **Vault** tab of the patient section shows everything Memora holds about one patient the way Obsidian shows a person's notes: an explorer (people, places, medicines,
 memories, diary entries, care logs, log arena notes), the selected note with what it **links to** and what **links back** to it, and a graph of
 all of it. Memories link to the person, place or medicine they are about and to the diary entry, log or patient file they were read from;
 diary entries link to the people they mention. Green notes are statements waiting for review (confirm or reject them from the note).
-Click a note in the list or the graph, filter by kind, or show only the notes within 1 to 3 links of the selected one. Team only: it shows full text and tiers.
+Click a note in the list or the graph, filter by kind, or show only the notes within 1 to 3 links of the selected one. It shows full text and tiers, so it is open only to the patient it is about and to the team.
+
+
+## The patient section and who can do what
+
+A patient is a user with role `patient`, tied to exactly one patient record. They sign in at `/patient` with the patient code and a PIN (4 to 8 digits, a hash is stored, the PIN is shown once). Wrong guesses are slowed per code and per address. The API, not just the screens, keeps a patient to their own record, makes everything but memory review read-only for them, and closes the team and caregiver routes to them. A new PIN, or switching sign-in off, signs the patient out everywhere.

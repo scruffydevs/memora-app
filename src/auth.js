@@ -67,7 +67,7 @@ export async function loadUser(req, _res, next) {
     const t = bearerToken(req) || readCookie(req, COOKIE);
     req.user = null;
     if (t) {
-      const r = await q('SELECT u.id, u.email, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.disabled', [sha256(t)]);
+      const r = await q('SELECT u.id, u.email, u.name, u.role, u.patient_id FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.disabled', [sha256(t)]);
       req.user = r.rows[0] || null;
     }
     next();
@@ -77,10 +77,21 @@ export async function loadUser(req, _res, next) {
 export const requireUser = (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'unauthorized' }));
 export const requireAdmin = (req, res, next) => (req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'forbidden' }));
 
+export const requireTeamOrPatient = (req, res, next) => (['admin', 'patient'].includes(req.user?.role) ? next() : res.status(403).json({ error: 'forbidden' }));
+
+// A patient can read their own data and review the memories waiting for them. Everything else is closed to them.
+const PATIENT_MAY = [/^\/memories\/\d+\/(confirm|reject|feedback)$/];
+export const patientReadOnly = (req, res, next) => {
+  if (req.user?.role !== 'patient' || req.method === 'GET' || PATIENT_MAY.some((re) => re.test(req.path))) return next();
+  res.status(403).json({ error: 'read_only' });
+};
+
 // Admins (the Memora team) can open any patient. A caregiver only opens patients they are actively connected to.
+// A patient opens only their own record.
 export async function canAccess(user, patientId) {
   if (!user) return false;
   if (user.role === 'admin') return true;
+  if (user.role === 'patient') return Number(user.patient_id) === Number(patientId);
   const r = await q("SELECT 1 FROM patient_connections WHERE patient_id=$1 AND caregiver_id=$2 AND status='active'", [patientId, user.id]);
   return r.rows.length > 0;
 }

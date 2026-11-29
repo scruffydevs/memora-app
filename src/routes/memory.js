@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { wrap } from '../util.js';
 import { q } from '../db.js';
-import { requireAdmin, audit, rateLimit } from '../auth.js';
+import { requireAdmin, requireTeamOrPatient, audit, rateLimit } from '../auth.js';
 import { engine, MemoryError } from '../memory/engine.js';
 
 const r = Router(); // patient scope is checked by guardPatient on /patients/:id, record scope by guardResource on /memories/:id
@@ -59,8 +59,9 @@ r.post('/patients/:id/memories/rebuild', requireAdmin, mem(async (req, res) => {
 // ---------- milestone 2: the adaptive layer ----------
 
 // What the engine would hand an assistant for a question, with the score and reasons for each memory. Team only: it can show Tier 0.
-r.get('/patients/:id/memory-context', requireAdmin, mem(async (req, res) => {
-  res.json(await engine.context(Number(req.params.id), { query: String(req.query.q || ''), forModel: req.query.for !== 'people', limit: Math.min(Number(req.query.limit) || 8, 20) }));
+r.get('/patients/:id/memory-context', requireTeamOrPatient, mem(async (req, res) => {
+  // a patient sees their own memories in full, so for them the Tier 0 filter that protects a model does not apply
+  res.json(await engine.context(Number(req.params.id), { query: String(req.query.q || ''), forModel: req.user.role === 'patient' ? false : req.query.for !== 'people', limit: Math.min(Number(req.query.limit) || 8, 20) }));
 }));
 
 // Read something someone said or wrote into memories. A patient's words wait for a caregiver; a caregiver's or the team's are added.

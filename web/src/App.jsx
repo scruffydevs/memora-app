@@ -8,12 +8,16 @@ import CaregiverApp from './CaregiverApp.jsx';
 // not even part of its bundle. On the website, "/" chooses an area, "/caregiver" is for caregivers (read the patient
 // file, log) and "/admin" is the Memora team (profiling, accounts, and the backend showcase at "/admin/showcase").
 const AdminApp = APP_MODE ? null : lazy(() => import('./AdminApp.jsx'));
+const PatientApp = APP_MODE ? null : lazy(() => import('./PatientApp.jsx')); // the patient's own section: code + PIN
 
 export default function App() {
   const path = usePath();
   if (APP_MODE) return <CaregiverApp />;
   if (path === '/admin' || path.startsWith('/admin/')) {
     return <Suspense fallback={<div className="p-10 text-muted">Loading…</div>}><AdminApp path={path} /></Suspense>;
+  }
+  if (path === '/patient' || path.startsWith('/patient/')) {
+    return <Suspense fallback={<div className="p-10 text-muted">Loading…</div>}><PatientApp path={path} /></Suspense>;
   }
   if (path === '/caregiver' || path.startsWith('/caregiver/')) return <CaregiverApp />;
   return <Landing />;

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { q } from '../db.js';
 import { wrap } from '../util.js';
-import { requireAdmin } from '../auth.js';
+import { requireTeamOrPatient } from '../auth.js';
 
 const r = Router(); // patient scope is checked by guardPatient on /patients/:id
 
@@ -11,7 +11,7 @@ const day = (ts) => new Date(ts).toISOString().slice(0, 10);
 
 // Everything Memora holds about one patient as a graph: notes (nodes) and the links between them, like a vault.
 // Team only: it carries the full words of every record, Tier 0 included, and marks each node's tier.
-r.get('/patients/:id/graph', requireAdmin, wrap(async (req, res) => {
+r.get('/patients/:id/graph', requireTeamOrPatient, wrap(async (req, res) => {
   const id = Number(req.params.id);
   const nodes = []; const ids = new Set(); const edges = [];
   const node = (n) => { nodes.push(n); ids.add(n.id); return n; };

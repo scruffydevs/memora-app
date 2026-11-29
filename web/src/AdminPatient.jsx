@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
-import { Link } from './router.jsx';
+import { Link, navigate } from './router.jsx';
 import { Btn, Chip, Notice, useAsync } from './ui.jsx';
 import Profile from './views/Profile.jsx';
 import People from './views/People.jsx';
@@ -13,19 +13,17 @@ import Live from './views/Live.jsx';
 import Watch from './views/Watch.jsx';
 import Places from './views/Places.jsx';
 import Memory from './views/Memory.jsx';
-import DataOverview from './views/DataOverview.jsx';
 import Setup from './views/Setup.jsx';
 import Portfolio from './views/Portfolio.jsx';
-import Vault from './views/Vault.jsx';
 
 const TABS = [
-  ['setup', 'Onboarding'], ['portfolio', 'Portfolio'], ['vault', 'Vault'], ['data', 'Data'], ['file', 'Patient file'], ['people', 'People'], ['medicines', 'Medicines'], ['places', 'Places'], ['consent', 'Consent'],
+  ['setup', 'Onboarding'], ['portfolio', 'Portfolio'], ['file', 'Patient file'], ['people', 'People'], ['medicines', 'Medicines'], ['places', 'Places'], ['consent', 'Consent'],
   ['connections', 'Connections'], ['memory', 'Memory'], ['watch', 'Watch'], ['live', 'Live'], ['observations', 'Observations'], ['logs', 'Logs'],
 ];
 
 // The Memora team's page for one patient: complete the profiling here. Caregivers see it read-only.
 export default function AdminPatient({ me, pid, onSignOut }) {
-  const [tab, setTab] = useState('vault');
+  const [tab, setTab] = useState('file');
   const info = useAsync(() => api.get(`/api/patients/${pid}/profile`), [pid]);
   const intake = useAsync(() => api.get(`/api/patients/${pid}/intake`), [pid]);
   // A patient whose onboarding is not finished opens on it.
@@ -34,8 +32,6 @@ export default function AdminPatient({ me, pid, onSignOut }) {
   const views = {
     setup: <Setup pid={pid} go={setTab} />,
     portfolio: <Portfolio pid={pid} admin go={setTab} />,
-    vault: <Vault pid={pid} go={setTab} />,
-    data: <DataOverview pid={pid} go={setTab} />,
     file: <Profile pid={pid} />,
     people: <People pid={pid} />,
     medicines: <Medicines pid={pid} />,
@@ -57,6 +53,7 @@ export default function AdminPatient({ me, pid, onSignOut }) {
           <div className="font-display text-3xl font-bold leading-tight mt-1">{info.data?.patient.name || 'Patient'}</div>
         </div>
         {info.data && <Chip tone="plain">{info.data.patient.patient_code}</Chip>}
+        <Btn kind="ghost" onClick={() => navigate(`/patient/${pid}`)}>Open the patient's view</Btn>
         <Chip tone="gold">Memora team view</Chip>
         <Btn kind="ghost" onClick={onSignOut}>Sign out</Btn>
       </header>

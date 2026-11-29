@@ -5,7 +5,7 @@ import express from 'express';
 import cors from 'cors';
 import { q } from './db.js';
 import { wrap } from './util.js';
-import { loadUser, requireUser, requireAdmin, canAccess } from './auth.js';
+import { loadUser, requireUser, requireAdmin, canAccess, patientReadOnly } from './auth.js';
 import authRoutes from './routes/auth.js';
 import adminRoutes from './routes/admin.js';
 import core from './routes/core.js';
@@ -18,6 +18,7 @@ import daily from './routes/daily.js';
 import showcase from './routes/showcase.js';
 import onboarding from './routes/onboarding.js';
 import graph from './routes/graph.js';
+import patientActivity from './routes/activity.js';
 
 // Every patient-scoped request is checked here, before any route runs:
 // a caregiver only reaches patients they are actively connected to. Admins (the Memora team) reach all.
@@ -81,6 +82,7 @@ export function createApp() {
   api.use(loadUser);
   api.use('/auth', authRoutes);
   api.use(requireUser);
+  api.use(patientReadOnly); // a patient may read their own data and review memories, nothing else
   api.use('/admin/showcase', requireAdmin, showcase);
   api.use('/admin', requireAdmin, adminRoutes);
 
@@ -98,6 +100,7 @@ export function createApp() {
   api.use(daily);
   api.use(onboarding);
   api.use(graph);
+  api.use(patientActivity);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use('/api', api);
 

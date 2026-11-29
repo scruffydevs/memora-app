@@ -9,11 +9,12 @@ const withToken = (req, body, token) => (isAppClient(req) ? { ...body, token } :
 const byIpEmail = (req) => `${req.ip}|${String(req.body?.email || '').toLowerCase()}`;
 
 export async function sessionInfo(user) {
-  const connections = user.role === 'admin' ? [] : (await q(
+  const connections = user.role !== 'caregiver' ? [] : (await q(
     `SELECT c.patient_id, p.name AS patient_name, p.patient_code, c.role, c.connected_at
        FROM patient_connections c JOIN patients p ON p.id = c.patient_id
       WHERE c.caregiver_id=$1 AND c.status='active' ORDER BY c.connected_at`, [user.id])).rows;
-  return { user: { id: user.id, name: user.name, email: user.email, role: user.role }, connections };
+  const patient = user.role === 'patient' ? (await q('SELECT id, name, patient_code FROM patients WHERE id=$1', [user.patient_id])).rows[0] || null : undefined;
+  return { user: { id: user.id, name: user.name, email: user.email, role: user.role, ...(patient ? { patient_id: patient.id } : {}) }, connections, ...(patient ? { patient } : {}) };
 }
 
 r.post('/signup', rateLimit(byIpEmail, { max: 6 }), wrap(async (req, res) => {
@@ -38,7 +39,26 @@ r.post('/login', rateLimit(byIpEmail), wrap(async (req, res) => {
   if (!(await verifyPassword(password, u.password_hash))) return res.status(401).json({ error: 'invalid_login' });
   if (u.disabled) return res.status(403).json({ error: 'account_disabled' });
   if (u.role === 'admin' && isAppClient(req)) return res.status(403).json({ error: 'use_website' }); // the app is for caregivers
+  if (u.role === 'patient') return res.status(401).json({ error: 'invalid_login' }); // patients sign in with their code and PIN, below
   await q('UPDATE users SET last_login=now() WHERE id=$1', [u.id]);
+  const token = await startSession(req, res, u.id);
+  res.json(withToken(req, await sessionInfo(u), token));
+}));
+
+// The patient's own section: patient code (like MP-ABC123) and the PIN the team set. Wrong guesses are slowed down per
+// code as well as per address, so a PIN cannot be worked out by trying them all.
+const byCodeIp = (req) => `plogin|${req.ip}|${String(req.body?.code || '').toUpperCase()}`;
+const byCode = (req) => `plogin|${String(req.body?.code || '').toUpperCase()}`;
+r.post('/patient-login', rateLimit(byCodeIp, { max: 8 }), rateLimit(byCode, { max: 15 }), wrap(async (req, res) => {
+  const code = String(req.body?.code || '').trim().toUpperCase();
+  const pin = String(req.body?.pin || '');
+  const u = (await q(
+    `SELECT u.id, u.email, u.name, u.role, u.password_hash, u.disabled, u.patient_id FROM users u JOIN patients p ON p.id = u.patient_id
+      WHERE p.patient_code=$1 AND u.role='patient'`, [code])).rows[0];
+  if (!u) { await dummyVerify(pin); return res.status(401).json({ error: 'invalid_login' }); }
+  if (!(await verifyPassword(pin, u.password_hash)) || u.disabled) return res.status(401).json({ error: 'invalid_login' });
+  await q('UPDATE users SET last_login=now() WHERE id=$1', [u.id]);
+  await audit(u.id, 'patient_signed_in', u.patient_id);
   const token = await startSession(req, res, u.id);
   res.json(withToken(req, await sessionInfo(u), token));
 }));

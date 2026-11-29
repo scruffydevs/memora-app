@@ -1,40 +1,39 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, subscribe } from './api.js';
-import { Btn, Card, Chip, H2, Notice, useAsync } from './ui.jsx';
-import { Link } from './router.jsx';
-import { Teach, Search } from './ShowcaseMemory.jsx';
+import { api, subscribe } from '../api.js';
+import { Card, Chip, H2, Notice, useAsync } from '../ui.jsx';
+import { Teach, Search } from '../ShowcaseMemory.jsx';
 
-// The backend showcase: what Memora is doing behind the screens, as it happens. Memora team only.
-// Everything here is real: the feed is the server's own activity, and the memory search runs the real engine.
+// What Memora is doing behind the screens for this person, as it happens, and how it remembers.
+// Everything here is real: the feed is the server's own activity for this patient, the memory search runs the real engine.
 const KIND = {
   watch: ['Watch', 'sage'], live: ['Live', 'terra'], log: ['Care log', 'gold'], observation: ['Log arena', 'gold'],
-  profile: ['Patient file', 'plain'], team: ['Team', 'plain'],
+  profile: ['Patient file', 'plain'], team: ['Team', 'plain'], memory: ['Memory', 'terra'],
 };
 const clock = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-function Feed({ patients, onEvent }) {
+function Feed({ pid, onEvent }) {
   const [items, setItems] = useState([]);
   const [on, setOn] = useState(false);
-  const name = (id) => patients.find((p) => p.id === id)?.name;
 
   useEffect(() => {
     let live = true;
-    api.get('/api/admin/showcase/activity?limit=60').then((rows) => { if (live) setItems(rows.slice().reverse()); }).catch(() => {});
-    const stop = subscribe('/api/admin/showcase/stream', {
+    setItems([]);
+    api.get(`/api/patients/${pid}/activity?limit=60`).then((rows) => { if (live) setItems(rows.slice().reverse()); }).catch(() => {});
+    const stop = subscribe(`/api/patients/${pid}/activity/stream`, {
       onOpen: () => setOn(true), onError: () => setOn(false),
       onMessage: (raw) => { const e = JSON.parse(raw); setItems((cur) => (cur.some((x) => x.id === e.id) ? cur : [e, ...cur].slice(0, 80))); onEvent?.(e); },
     });
     return () => { live = false; stop(); };
-  }, []);
+  }, [pid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <Card className="p-0 overflow-hidden">
       <div className="flex items-center gap-3 px-5 py-4 border-b border-line">
-        <div className="mr-auto"><p className="font-display text-xl font-bold">What the backend is doing</p><p className="text-sm text-muted">Each line is something the server just did. Counts and labels only, never the content of a record.</p></div>
+        <div className="mr-auto"><p className="font-display text-xl font-bold">What Memora is doing</p><p className="text-sm text-muted">Each line is something the server just did for this person. Counts and labels only, never the content of a record.</p></div>
         <Chip tone={on ? 'sage' : 'plain'}>{on ? 'Live' : 'Connecting'}</Chip>
       </div>
       {items.length === 0
-        ? <p className="p-8 text-center text-muted">Nothing yet. Lines appear here when caregivers, the watch app or the team use Memora.</p>
+        ? <p className="p-8 text-center text-muted">Nothing yet. Lines appear here when carers, the watch app or the team use Memora.</p>
         : (
           <ul className="divide-y divide-line max-h-[26rem] overflow-y-auto">
             {items.map((e) => {
@@ -44,7 +43,6 @@ function Feed({ patients, onEvent }) {
                   <span className="tabular-nums text-muted w-[5.5rem] shrink-0">{clock(e.ts)}</span>
                   <Chip tone={tone}>{label}</Chip>
                   <span className="flex-1 min-w-[12rem]">{e.text}</span>
-                  {e.patient_id && name(e.patient_id) && <span className="text-xs text-muted">{name(e.patient_id)}</span>}
                 </li>
               );
             })}
@@ -85,11 +83,7 @@ function Pipeline({ pid, tick }) {
   );
 }
 
-export default function Showcase({ me, onSignOut }) {
-  const list = useAsync(() => api.get('/api/admin/patients'), []);
-  const patients = list.data || [];
-  const [pid, setPid] = useState(null);
-  const current = pid ?? patients[0]?.id ?? null;
+export default function PatientShowcase({ pid, isTeam = false }) {
   // When the backend does something, refresh the numbers (at most once a second).
   const [tick, setTick] = useState(0);
   const timer = useRef(null);
@@ -97,35 +91,14 @@ export default function Showcase({ me, onSignOut }) {
   useEffect(() => () => clearTimeout(timer.current), []);
 
   return (
-    <div className="max-w-6xl mx-auto px-4 pb-16">
-      <header className="flex flex-wrap items-center gap-3 py-5">
-        <div className="mr-auto">
-          <Link to="/admin" className="inline-block py-2 text-sm text-terra font-semibold hover:underline">← Team console</Link>
-          <div className="font-display text-3xl font-bold leading-tight">Backend showcase</div>
-        </div>
-        <span className="text-sm text-muted hidden sm:inline">{me.user.email}</span>
-        <Btn kind="ghost" onClick={onSignOut}>Sign out</Btn>
-      </header>
-
-      <div className="space-y-8">
-        <Feed patients={patients} onEvent={bump} />
-
-        <section className="space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <H2 hint="What goes in, and what the memory engine holds for this person.">How the data flows</H2>
-            {patients.length > 0 && (
-              <select className="input !w-auto ml-auto" value={current ?? ''} onChange={(e) => setPid(Number(e.target.value))} aria-label="Patient">
-                {patients.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            )}
-          </div>
-          {current ? <Pipeline pid={current} tick={tick} /> : <Card className="p-8 text-center text-muted">Create a patient account first.</Card>}
-        </section>
-
-        {current && <Teach pid={current} />}
-        {current && <Search pid={current} />}
-        <p className="text-xs text-muted text-center">This page shows the selected patient's records on screen. Use a demo patient when presenting.</p>
-      </div>
+    <div className="space-y-8">
+      <Feed pid={pid} onEvent={bump} />
+      <section className="space-y-3">
+        <H2 hint="What goes in, and what the memory engine holds for this person.">How the data flows</H2>
+        <Pipeline pid={pid} tick={tick} />
+      </section>
+      {isTeam && <Teach pid={pid} />}
+      <Search pid={pid} />
     </div>
   );
 }

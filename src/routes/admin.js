@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { q } from '../db.js';
 import { wrap, str } from '../util.js';
@@ -89,6 +90,41 @@ r.get('/audit', wrap(async (req, res) => {
   res.json((await q(
     `SELECT a.id, a.ts, a.action, a.detail, a.patient_id, p.name AS patient_name, u.name AS user_name
        FROM audit_log a LEFT JOIN users u ON u.id=a.user_id LEFT JOIN patients p ON p.id=a.patient_id ORDER BY a.ts DESC, a.id DESC LIMIT $1`, [limit])).rows);
+}));
+
+// ---------- the patient's own sign-in: patient code + a PIN ----------
+// The PIN is shown once, when it is set. Only a hash is kept. Setting a new PIN signs the patient out everywhere.
+r.get('/patients/:id/pin', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const p = (await q('SELECT patient_code FROM patients WHERE id=$1', [id])).rows[0];
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  const u = (await q("SELECT disabled, pin_set_at, last_login FROM users WHERE patient_id=$1 AND role='patient'", [id])).rows[0];
+  res.json({ patient_code: p.patient_code, enabled: Boolean(u && !u.disabled), set_at: u?.pin_set_at ?? null, last_login: u?.last_login ?? null });
+}));
+
+r.post('/patients/:id/pin', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const p = (await q('SELECT name, patient_code FROM patients WHERE id=$1', [id])).rows[0];
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  const given = req.body?.pin == null || req.body.pin === '' ? null : String(req.body.pin);
+  if (given !== null && !/^\d{4,8}$/.test(given)) return res.status(400).json({ error: 'bad_pin' });
+  const pin = given ?? String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const hash = await hashPassword(pin);
+  const email = `${p.patient_code.toLowerCase()}@patients.invalid`;
+  const u = (await q(
+    `INSERT INTO users (email, name, password_hash, role, patient_id, pin_set_at) VALUES ($1,$2,$3,'patient',$4, now())
+     ON CONFLICT (patient_id) DO UPDATE SET password_hash=EXCLUDED.password_hash, name=EXCLUDED.name, disabled=FALSE, pin_set_at=now() RETURNING id`, [email, p.name, hash, id])).rows[0];
+  await q('DELETE FROM sessions WHERE user_id=$1', [u.id]);
+  await audit(req.user.id, 'patient_pin_set', id);
+  res.status(201).json({ patient_code: p.patient_code, pin });
+}));
+
+r.delete('/patients/:id/pin', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const u = (await q("UPDATE users SET disabled=TRUE WHERE patient_id=$1 AND role='patient' RETURNING id", [id])).rows[0];
+  if (u) await q('DELETE FROM sessions WHERE user_id=$1', [u.id]);
+  await audit(req.user.id, 'patient_signin_off', id);
+  res.status(204).end();
 }));
 
 export default r;

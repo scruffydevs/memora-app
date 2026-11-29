@@ -3,7 +3,7 @@
 const KEEP = 300;
 const events = [];
 let seq = 0;
-const listeners = new Set();
+const listeners = new Set(); // { res, patientId }: a null patientId means everything
 const coalesce = new Map();
 
 export function record(kind, patientId, text) {
@@ -11,7 +11,7 @@ export function record(kind, patientId, text) {
   events.push(e);
   if (events.length > KEEP) events.shift();
   const frame = `data: ${JSON.stringify(e)}\n\n`;
-  for (const res of listeners) res.write(frame);
+  for (const l of listeners) if (!l.patientId || l.patientId === e.patient_id) l.res.write(frame);
   return e;
 }
 
@@ -24,11 +24,13 @@ export function recordBurst(key, kind, patientId, count, label, windowMs = 15000
   coalesce.set(key, cur);
 }
 
-export const recent = (limit = 100) => events.slice(-Math.min(Math.max(Number(limit) || 100, 1), KEEP));
+// The newest events, optionally only those about one patient (a patient never sees anyone else's).
+export const recent = (limit = 100, patientId = null) => (patientId ? events.filter((e) => e.patient_id === patientId) : events).slice(-Math.min(Math.max(Number(limit) || 100, 1), KEEP));
 
-export function subscribe(res) {
-  listeners.add(res);
-  res.on('close', () => listeners.delete(res));
+export function subscribe(res, patientId = null) {
+  const l = { res, patientId: patientId ? Number(patientId) : null };
+  listeners.add(l);
+  res.on('close', () => listeners.delete(l));
 }
 
 // Audit entries worth showing live. Free-text details are left out; only counts and ids from our own code are kept.
