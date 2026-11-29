@@ -534,6 +534,6 @@ test('layers: a statement only from the patient file is raw data, anything else 
   assert.equal(layerOf([{ table: 'profile' }, { table: 'entries' }]), 'memory');
   assert.equal(layerOf([{ table: 'care_logs' }]), 'memory');
   assert.equal(layerOf([]), 'memory');
-  const rows = await engine.search(P.id, { query: '', limit: 50 });
+  const { search } = await import('../src/memory/retrieve.js'); const rows = await search(P.id, { query: '', limit: 50 });
   assert.ok(rows.every((r) => r.layer === 'file' || r.layer === 'memory'));
 });
