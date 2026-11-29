@@ -7,18 +7,22 @@ import { Btn, Card, Chip, H2, Notice, dateTime, useAsync } from '../ui.jsx';
 // Left: the explorer. Middle: the selected note with its links and the notes that link to it. Right: the graph.
 const TYPES = {
   patient: { label: 'Patient', color: '#F4A261', plural: 'Patient' },
-  file: { label: 'File', color: '#C4B5FD', plural: 'Files' },
+  file: { label: 'Patient file', color: '#C4B5FD', plural: 'Patient file' },
+  field: { label: 'Patient file data', color: '#8FB8DE', plural: 'File data' },
+  doc: { label: 'Record', color: '#A9C4B8', plural: 'Records' },
   contact: { label: 'Person', color: '#7DB7F0', plural: 'People' },
   place: { label: 'Place', color: '#86D4A0', plural: 'Places' },
   medicine: { label: 'Medicine', color: '#F5CD7A', plural: 'Medicines' },
-  memory: { label: 'Memory', color: '#F08A6A', plural: 'Memories' },
+  memory: { label: 'Learned memory', color: '#F08A6A', plural: 'Learned memories' },
   entry: { label: 'Diary entry', color: '#B9B6B0', plural: 'Diary' },
   log: { label: 'Care log', color: '#93A3B5', plural: 'Care logs' },
   observation: { label: 'Log arena note', color: '#D9A6CE', plural: 'Log arena' },
   folder: { label: 'Folder', color: '#77746E', plural: 'Folders' },
 };
 const REVIEW = '#3DDC84';
-const ORDER = ['patient', 'file', 'contact', 'place', 'medicine', 'memory', 'entry', 'log', 'observation', 'folder'];
+const ORDER = ['patient', 'file', 'field', 'contact', 'place', 'medicine', 'doc', 'folder', 'entry', 'log', 'observation', 'memory'];
+// The two layers: the patient file holds the raw data; memories are only what Memora learned from it.
+const LAYERS = { record: 'Patient file (raw data)', memory: 'Memories (learned)' };
 const nodeColor = (n) => (n.status === 'candidate' ? REVIEW : TYPES[n.type]?.color || '#999');
 
 // ---------- the graph ----------
@@ -82,7 +86,7 @@ function Graph({ nodes, edges, selected, onSelect, focus, height }) {
     items.current = { nodes: ns, links: ls };
     sim.current?.stop();
     const s = forceSimulation(ns)
-      .force('link', forceLink(ls).id((d) => d.id).distance((l) => (l.type === 'has' ? 54 : l.type === 'from' ? 46 : 72)).strength(0.5))
+      .force('link', forceLink(ls).id((d) => d.id).distance((l) => (l.type === 'has' ? 54 : l.type === 'holds' ? 60 : l.type === 'from' ? 46 : 72)).strength(0.5))
       .force('charge', forceManyBody().strength(-130).distanceMax(380))
       .force('x', forceX(0).strength(0.035)).force('y', forceY(0).strength(0.035)).force('center', forceCenter(0, 0))
       .force('collide', forceCollide().radius((d) => d.r + 2.5))
@@ -223,6 +227,8 @@ function Note({ node, links, backlinks, onSelect, onChanged, go }) {
       <div>
         <div className="flex flex-wrap items-center gap-2 mb-2">
           <Chip tone="plain"><span className="h-2 w-2 rounded-full inline-block" style={{ background: nodeColor(node) }} />{t.label}</Chip>
+          {node.layer === 'record' && node.type !== 'file' && <Chip>Patient file</Chip>}
+          {node.meta?.section && <Chip>{node.meta.section}</Chip>}
           {node.tier != null && <Chip tone={node.tier === 0 ? 'terra' : node.tier === 1 ? 'gold' : 'sage'}>{node.tier === 0 ? 'Tier 0: never sent to AI' : node.tier === 1 ? 'Tier 1: masked before AI' : 'Tier 2'}</Chip>}
           {node.status === 'candidate' && <Chip tone="sage">Waiting for review</Chip>}
           {node.meta?.kind && <Chip>{node.meta.kind}</Chip>}
@@ -250,6 +256,7 @@ export default function Vault({ pid, go }) {
   const [hidden, setHidden] = useState({});
   const [local, setLocal] = useState(0); // 0 = whole vault, 1 to 3 = notes within that many links of the selected note
   const [reviewOnly, setReviewOnly] = useState(false);
+  const [layerOff, setLayerOff] = useState({});
 
   const all = data?.nodes || []; const byId = useMemo(() => new Map(all.map((n) => [n.id, n])), [all]);
   useEffect(() => { if (data && (!selected || !byId.has(selected))) setSelected(`patient:${pid}`); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -260,14 +267,14 @@ export default function Vault({ pid, go }) {
 
   // what the graph shows: filtered by type, optionally only near the selected note
   const shown = useMemo(() => {
-    let keep = new Set(all.filter((n) => !hidden[n.type] && (!reviewOnly || n.status === 'candidate')).map((n) => n.id));
+    let keep = new Set(all.filter((n) => !hidden[n.type] && !layerOff[n.layer] && (!reviewOnly || n.status === 'candidate')).map((n) => n.id));
     if (local && selected) {
       const reach = new Set([selected]); let edge = [selected];
       for (let i = 0; i < local; i++) { const next = []; for (const id of edge) for (const o of adj.get(id) || []) if (!reach.has(o)) { reach.add(o); next.push(o); } edge = next; }
       keep = new Set([...keep].filter((id) => reach.has(id)));
     }
     return { nodes: all.filter((n) => keep.has(n.id)), edges: (data?.edges || []).filter((e) => keep.has(e.source) && keep.has(e.target)) };
-  }, [all, data, hidden, local, selected, adj, reviewOnly]);
+  }, [all, data, hidden, layerOff, local, selected, adj, reviewOnly]);
 
   const groups = useMemo(() => ORDER.map((t) => [t, all.filter((n) => n.type === t && (!q || matches.has(n.id)))]).filter(([, l]) => l.length), [all, q, matches]);
   const node = byId.get(selected);
@@ -281,11 +288,19 @@ export default function Vault({ pid, go }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <div className="mr-auto"><H2 hint="Everything Memora holds about this person, as linked notes. Select a note to see what it links to and what links back to it.">Vault</H2></div>
+        <div className="mr-auto"><H2 hint="The patient file holds everything recorded about this person. Memories are only what Memora learned from it and from what people said. Select a note to see what it links to.">Vault</H2></div>
         {data.review > 0 && <button type="button" onClick={() => setReviewOnly(!reviewOnly)} className={`min-h-[44px] rounded-full border px-4 py-2 font-semibold ${reviewOnly ? 'bg-tsage text-sage border-sage' : 'bg-card border-line hover:bg-sand'}`}><span className="mr-2 inline-block h-2.5 w-2.5 rounded-full" style={{ background: REVIEW }} />{data.review} waiting for review</button>}
         <Btn kind="ghost" onClick={reload}>Refresh</Btn>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2">
+        {Object.entries(LAYERS).map(([k, label]) => (
+          <button key={k} type="button" aria-pressed={!layerOff[k]} onClick={() => setLayerOff((o) => ({ ...o, [k]: !o[k] }))}
+            className={`inline-flex items-center gap-2 rounded-full border-2 px-3 py-1.5 text-sm font-bold ${layerOff[k] ? 'bg-card text-muted border-line line-through' : k === 'record' ? 'bg-card border-[#8FB8DE]' : 'bg-card border-[#F08A6A]'}`}>
+            {label} <span className="text-muted tabular-nums">{data.layers?.[k] ?? 0}</span>
+          </button>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         {ORDER.filter((t) => counts[t]).map((t) => (
           <button key={t} type="button" aria-pressed={!hidden[t]} onClick={() => setHidden((h) => ({ ...h, [t]: !h[t] }))}

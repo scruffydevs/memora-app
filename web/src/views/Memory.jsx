@@ -57,6 +57,7 @@ function MemoryCard({ m, onChanged, setMsg }) {
     <Card className={`p-4 ${m.status === 'superseded' ? 'opacity-80' : ''}`}>
       <div className="flex flex-wrap items-center gap-2 mb-1.5">
         <Chip tone="plain">{m.kind}</Chip><Chip tone="plain">{m.predicate.replace(/_/g, ' ')}</Chip><Chip tone={tone}>{tierName}</Chip>
+        {m.layer && <Chip tone={m.layer === 'file' ? 'sage' : 'terra'}>{m.layer === 'file' ? 'Patient file data' : 'Learned memory'}</Chip>}
         {m.status !== 'active' && <Chip tone="plain">{m.status}</Chip>}
         <span className="text-xs text-muted ml-auto">{Math.round(m.confidence * 100)}% sure</span>
       </div>

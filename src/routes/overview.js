@@ -39,10 +39,13 @@ r.get('/patients/:id/data-overview', wrap(async (req, res) => {
   const obs = await one('SELECT COUNT(*)::int AS n, MAX(ts) AS last FROM observations WHERE patient_id=$1');
   const traits = await one('SELECT COUNT(*)::int AS n FROM observation_traits t JOIN observations o ON o.id=t.observation_id WHERE o.patient_id=$1');
   const obsTs = (await q(`SELECT ts FROM observations WHERE patient_id=$1 AND ${since}`, [id])).rows;
-  const mem = await one(`SELECT COUNT(*) FILTER (WHERE status='active')::int AS active, COUNT(*) FILTER (WHERE status='superseded')::int AS replaced,
-                                COUNT(*) FILTER (WHERE status='retracted')::int AS forgotten,
-                                COUNT(*) FILTER (WHERE status='active' AND tier=0)::int AS t0, COUNT(*) FILTER (WHERE status='active' AND tier=1)::int AS t1,
-                                COUNT(*) FILTER (WHERE status='active' AND tier=2)::int AS t2, MAX(created_at) AS last FROM memories WHERE patient_id=$1`);
+  // Statements whose every source is the patient file are patient file data; only the rest are learned memories.
+  const FILE_ONLY = "EXISTS (SELECT 1 FROM memory_sources s WHERE s.memory_id=memories.id) AND NOT EXISTS (SELECT 1 FROM memory_sources s WHERE s.memory_id=memories.id AND s.source_table<>'profile')";
+  const mem = await one(`SELECT COUNT(*) FILTER (WHERE status='active' AND NOT (${FILE_ONLY}))::int AS active, COUNT(*) FILTER (WHERE status='superseded' AND NOT (${FILE_ONLY}))::int AS replaced,
+                                COUNT(*) FILTER (WHERE status='retracted' AND NOT (${FILE_ONLY}))::int AS forgotten,
+                                COUNT(*) FILTER (WHERE status='active' AND ${FILE_ONLY})::int AS from_file,
+                                COUNT(*) FILTER (WHERE status='active' AND tier=0 AND NOT (${FILE_ONLY}))::int AS t0, COUNT(*) FILTER (WHERE status='active' AND tier=1 AND NOT (${FILE_ONLY}))::int AS t1,
+                                COUNT(*) FILTER (WHERE status='active' AND tier=2 AND NOT (${FILE_ONLY}))::int AS t2, MAX(created_at) FILTER (WHERE NOT (${FILE_ONLY})) AS last FROM memories WHERE patient_id=$1`);
   const memTs = (await q("SELECT created_at AS ts FROM memories WHERE patient_id=$1 AND created_at > now() - interval '56 days'", [id])).rows;
   const sig = await one('SELECT COUNT(*)::int AS n, MAX(ts) AS last FROM signals WHERE patient_id=$1 AND device_id IS NOT NULL');
   const sigTs = (await q(`SELECT ts FROM signals WHERE patient_id=$1 AND device_id IS NOT NULL AND ${since}`, [id])).rows;
@@ -57,7 +60,7 @@ r.get('/patients/:id/data-overview', wrap(async (req, res) => {
 
   const categories = [
     cat('profile', 'Patient file', 'Who they are, what helps, care essentials', '0 and 1', filled ? 'collected' : 'available', filled,
-      [`${filled} of ${PROFILE_FIELDS.length} sections filled`, prof.updated_at ? 'Kept up to date by the Memora team' : 'Not started'],
+      [`${filled} of ${PROFILE_FIELDS.length} sections filled`, ...(mem.from_file ? [`${mem.from_file} statements Memora reads from it`] : []), prof.updated_at ? 'Kept up to date by the Memora team' : 'Not started'],
       { last: prof.updated_at || null, next: filled ? null : { text: 'Complete the patient file', tab: 'file' }, unit: 'sections' }),
     cat('people', 'People', 'The people who matter, and what to mention', '1', people.n ? 'collected' : 'available', people.n,
       [plural(people.n, 'person', 'people'), `${people.consented} with consent noted`, plural(peoplePhotos.n, 'photo', 'photos')],
@@ -73,9 +76,9 @@ r.get('/patients/:id/data-overview', wrap(async (req, res) => {
     cat('observations', 'Log arena notes', 'How they were, when, and what it was around', '1', obs.n ? 'collected' : 'available', obs.n,
       [plural(obs.n, 'note', 'notes'), `${traits.n} characteristics rated`],
       { last: obs.last || null, series: weekly(obsTs), next: obs.n ? null : { text: 'Caregivers add notes in the log arena', tab: 'observations' }, unit: 'notes' }),
-    cat('memories', 'Memories', 'Small dated statements built from the records above', '0, 1 and 2', mem.active ? 'collected' : 'available', mem.active,
+    cat('memories', 'Memories', 'What Memora learned from diaries, logs and notes, not the patient file itself', '0, 1 and 2', mem.active ? 'collected' : 'available', mem.active,
       [`${mem.active} current`, `${mem.replaced} replaced (kept as history)`, `${mem.forgotten} forgotten`],
-      { last: mem.last || null, series: weekly(memTs), next: mem.active ? null : { text: 'Build them from the records', tab: 'memory' }, unit: 'memories' }),
+      { last: mem.last || null, series: weekly(memTs), next: mem.active ? null : { text: 'They appear as diaries, logs and notes are read', tab: 'memory' }, unit: 'memories' }),
     cat('photos', 'Photos', 'Of the patient and the people they know, stored encrypted', '0',
       !consent.photos ? 'off' : allPhotos.n ? 'collected' : 'available', allPhotos.n, [plural(allPhotos.n, 'photo', 'photos'), consent.photos ? 'Consent given' : 'Consent not given'],
       { last: allPhotos.last || null, next: consent.photos ? (allPhotos.n ? null : { text: 'Add a profile photo', tab: 'file' }) : { text: 'Switch on photo consent to allow photos', tab: 'consent' }, unit: 'photos' }),

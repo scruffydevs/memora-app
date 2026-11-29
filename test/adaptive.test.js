@@ -322,12 +322,18 @@ test('the vault graph: every kind of note, the links between them, review flags,
 
   // links that carry meaning
   const has = (a, b, type) => edges.some((e) => e.source === a && e.target === b && (!type || e.type === type));
-  assert.ok(has(`patient:${P.id}`, `contact:${meera.id}`, 'knows'));
+  assert.ok(has(`patient:${P.id}`, `file:${P.id}`, 'has'), 'the patient has a file');
+  assert.ok(has(`file:${P.id}`, `contact:${meera.id}`, 'holds'), 'people are held in the patient file');
   assert.ok(has(`entry:${entryId}`, `contact:${meera.id}`, 'mentions'), 'a diary entry links to the person it mentions');
   const daughter = nodes.find((n) => n.type === 'memory' && /her daughter/.test(n.text));
   assert.ok(has(daughter.id, `contact:${meera.id}`, 'about'), 'a memory links to the person it is about');
-  const fromProfile = nodes.find((n) => n.type === 'memory' && /quiet music/.test(n.text));
-  assert.ok(has(fromProfile.id, `file:${P.id}`, 'from'), 'a memory from the patient file links back to it');
+  // raw patient file data is data, not a memory: it sits under the file as a field
+  assert.ok(!nodes.some((n) => n.type === 'memory' && /quiet music/.test(n.text)), 'profile data is not shown as a memory');
+  const field = nodes.find((n) => n.type === 'field' && /quiet music/.test(n.text));
+  assert.ok(field && field.layer === 'record', 'profile data becomes a field of the patient file');
+  assert.ok(has(`file:${P.id}`, field.id, 'holds'));
+  assert.ok(nodes.filter((n) => n.type === 'memory').every((n) => n.layer === 'memory'));
+  assert.ok(r.json.layers.record > 0 && r.json.layers.memory > 0);
   const fromEntry = nodes.find((n) => n.type === 'memory' && /veranda|birds|temple|radio/.test(n.text) && edges.some((e) => e.source === n.id && e.type === 'from' && e.target.startsWith('entry:')));
   assert.ok(fromEntry, 'a memory read from a diary entry links to that entry');
 

@@ -245,7 +245,9 @@ test('the data overview counts what is held without showing content, follows con
   const cat = (k, x = d) => x.categories.find((c) => c.key === k);
 
   assert.equal(cat('profile').state, 'collected');
-  assert.ok(cat('memories').count > 0 && cat('memories').state === 'collected');
+  // statements read only from the patient file are file data, so they are not counted as learned memories
+  assert.equal(cat('memories').count, 0);
+  assert.ok(cat('profile').detail.some((x) => /statements Memora reads from it/.test(x)));
   assert.equal(cat('wearables').state, 'off', 'no consent yet');
   assert.equal(cat('photos').state, 'off');
   assert.equal(cat('logs').state, 'available', 'nothing logged any more, so it can still be collected');
@@ -524,4 +526,14 @@ test('reading a document: the team only, needs the AI and a confirmation, checks
   } finally {
     _setModelForTests(null); process.env.OPENROUTER_API_KEY = ''; process.env.PORTFOLIO_AI = 'off';
   }
+});
+
+test('layers: a statement only from the patient file is raw data, anything else is a memory', async () => {
+  const { layerOf } = await import('../src/memory/layers.js');
+  assert.equal(layerOf([{ table: 'profile' }]), 'file');
+  assert.equal(layerOf([{ table: 'profile' }, { table: 'entries' }]), 'memory');
+  assert.equal(layerOf([{ table: 'care_logs' }]), 'memory');
+  assert.equal(layerOf([]), 'memory');
+  const rows = await engine.search(P.id, { query: '', limit: 50 });
+  assert.ok(rows.every((r) => r.layer === 'file' || r.layer === 'memory'));
 });

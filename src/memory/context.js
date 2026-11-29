@@ -67,14 +67,14 @@ export async function context(patientId, { query = '', now = new Date(), limit =
   for (const x of ranked) {
     if (memories.length >= limit || (memories.length && used + x.r.text.length > budgetChars)) { dropped++; continue; }
     used += x.r.text.length;
-    memories.push({ id: x.r.id, text: x.r.text, kind: x.r.kind, predicate: x.r.predicate, tier: x.r.tier, confidence: x.r.confidence, use_count: x.r.use_count, score: x.score, why: x.why, sources: x.r.sources });
+    memories.push({ id: x.r.id, text: x.r.text, kind: x.r.kind, predicate: x.r.predicate, tier: x.r.tier, confidence: x.r.confidence, use_count: x.r.use_count, score: x.score, why: x.why, sources: x.r.sources, layer: x.r.layer });
   }
 
   // How to talk with them is always worth having, whatever was asked.
   const have = new Set(memories.map((m) => m.id));
   const base = (await search(patientId, { query: '', limit: 80, forModel })).filter((r) => ESSENTIAL.includes(r.predicate) && !have.has(r.id));
   const essential = base.sort((a, b) => b.confidence - a.confidence).slice(0, essentials)
-    .map((r) => ({ id: r.id, text: r.text, kind: r.kind, predicate: r.predicate, tier: r.tier, confidence: r.confidence, score: null, why: ['always included'], sources: r.sources }));
+    .map((r) => ({ id: r.id, text: r.text, kind: r.kind, predicate: r.predicate, tier: r.tier, confidence: r.confidence, score: null, why: ['always included'], sources: r.sources, layer: r.layer }));
 
   return { now: new Date(at).toISOString(), query, words, matched: rows.length, memories, essentials: essential, budgetChars, dropped };
 }

@@ -1,6 +1,7 @@
 // Memora Core: finding memories. Keyword search for now; embeddings and hybrid ranking arrive in milestone 3.
 import { q } from '../db.js';
 import { KINDS } from './model.js';
+import { layerOf } from './layers.js';
 
 export async function search(patientId, opts = {}) {
   const { query = '', limit = 20, asOf = null, kinds = null, status = 'active', forModel = false } = opts;
@@ -36,7 +37,7 @@ export async function search(patientId, opts = {}) {
   const sources = (await q(`SELECT memory_id, source_table AS "table", source_id AS id, tier, note FROM memory_sources WHERE memory_id IN (${ph})`, ids)).rows;
   const by = new Map();
   for (const s of sources) { const k = String(s.memory_id); (by.get(k) || by.set(k, []).get(k)).push({ table: s.table, id: s.id, tier: s.tier, note: s.note }); }
-  return rows.map((r) => ({ ...r, score: Number(r.score), sources: by.get(String(r.id)) || [] }));
+  return rows.map((r) => { const src = by.get(String(r.id)) || []; return { ...r, score: Number(r.score), sources: src, layer: layerOf(src) }; });
 }
 
 // Statements waiting for a person to confirm or reject them, newest first, with what they would replace or conflict with.
