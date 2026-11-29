@@ -155,3 +155,13 @@ Click a note in the list or the graph, filter by kind, or show only the notes wi
 ## The patient section and who can do what
 
 A patient is a user with role `patient`, tied to exactly one patient record. They sign in at `/patient` with the patient code and a PIN (4 to 8 digits, a hash is stored, the PIN is shown once). Wrong guesses are slowed per code and per address. The API, not just the screens, keeps a patient to their own record, makes everything but memory review read-only for them, and closes the team and caregiver routes to them. A new PIN, or switching sign-in off, signs the patient out everywhere.
+
+## The family web (patient section, "Family web" tab)
+
+A playground, on sample data for now: the people in a patient's life as a family tree (generations in rows, couples joined, the care circle
+alongside), with the things that connect them (a garden, a song, a Sunday) as small themes. **Add a person** to the selected one and they are
+placed in the right generation and joined to who they would be connected to (a child joins both parents, a sibling joins the same parents).
+**Ask the web** a question and a glow spreads from what the question touches along the links, weaker with every step (spreading activation).
+What lights up is the pool of context an AI model would be given, shown as a ranked list with the path each item was reached by, and as the text
+the model would receive. Added people are not saved yet, and the sample is not read from the patient's records; both come with the memory layer.
+The logic is in `web/src/familyWeb.js` (pure and tested in `test/family.test.js`).

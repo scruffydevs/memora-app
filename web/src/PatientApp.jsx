@@ -9,6 +9,7 @@ import Portfolio from './views/Portfolio.jsx';
 import DataOverview from './views/DataOverview.jsx';
 import Watch from './views/Watch.jsx';
 import PatientShowcase from './views/PatientShowcase.jsx';
+import FamilyWeb from './views/FamilyWeb.jsx';
 
 // /patient: the patient's own section. They sign in with their patient code and a PIN the team set, and see everything
 // Memora holds about them: the vault, their portfolio, their data, and how Memora remembers. They can review what is waiting
@@ -19,9 +20,13 @@ function SignIn({ onAuthed }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async (e) => {
-    e.preventDefault(); setErr(''); setBusy(true);
-    try { onAuthed(await api.post('/api/auth/patient-login', { code: code.trim(), pin })); }
-    catch (er) { setErr(er.message.startsWith('That email') ? 'That patient code and PIN do not match.' : er.message); } finally { setBusy(false); }
+    e.preventDefault(); setErr('');
+    const c = code.trim().toUpperCase();
+    // A caregiver connection code (like ABCDE-FGHJK) is a different thing; say so instead of just failing.
+    if (!/^MP-[A-Z0-9]{6}$/.test(c)) return setErr('A patient code looks like MP-ABC123. What you typed looks like something else, such as a caregiver connection code. The patient code is on the patient’s page in the team console.');
+    setBusy(true);
+    try { onAuthed(await api.post('/api/auth/patient-login', { code: c, pin })); }
+    catch (er) { setErr(er.message.startsWith('That email') ? 'That patient code and PIN do not match. The PIN is the one the Memora team set for this patient.' : er.message); } finally { setBusy(false); }
   };
   return (
     <div className="min-h-screen flex items-center justify-center p-6">
@@ -41,7 +46,7 @@ function SignIn({ onAuthed }) {
   );
 }
 
-const TABS = [['vault', 'Vault'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
+const TABS = [['vault', 'Vault'], ['family', 'Family web'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
 
 function Portal({ pid, isTeam, onSignOut }) {
   const [tab, setTab] = useState('vault');
@@ -49,6 +54,7 @@ function Portal({ pid, isTeam, onSignOut }) {
   const name = info.data?.profile?.preferred_name || info.data?.patient?.name || '';
   const views = {
     vault: <Vault pid={pid} />,
+    family: <FamilyWeb />,
     portfolio: <Portfolio pid={pid} admin={false} />,
     data: <DataOverview pid={pid} />,
     watch: <Watch pid={pid} />,

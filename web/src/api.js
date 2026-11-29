@@ -39,7 +39,7 @@ async function request(method, path, body) {
     headers: { 'Content-Type': 'application/json', ...init.headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const isLogin = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/signup');
+  const isLogin = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/signup') || path.startsWith('/api/auth/patient-login');
   if (path === '/api/auth/logout') setToken(null);
   if (res.status === 401 && !isLogin) { setToken(null); throw new AuthError('unauthorized'); }
   if (!res.ok) {
