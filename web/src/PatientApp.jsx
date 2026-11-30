@@ -54,7 +54,7 @@ function Portal({ pid, isTeam, onSignOut }) {
   const name = info.data?.profile?.preferred_name || info.data?.patient?.name || '';
   const views = {
     vault: <Vault pid={pid} />,
-    family: <FamilyWeb />,
+    family: <FamilyWeb pid={pid} canAdd={isTeam} />,
     portfolio: <Portfolio pid={pid} admin={false} />,
     data: <DataOverview pid={pid} />,
     watch: <Watch pid={pid} />,

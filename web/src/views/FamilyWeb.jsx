@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from 'd3-force';
+import { api } from '../api.js';
 import { Btn, Card, Chip, H2, Notice } from '../ui.jsx';
 import { SAMPLE, RELATIONS, addPerson, contextPool, matchSeeds, spread } from '../familyWeb.js';
 
@@ -11,7 +12,7 @@ const COLOR = { family: '#7DB7F0', care: '#6FD0C0', patient: '#F4A261', theme: '
 const GAP = 150;
 const radius = (n) => (n.relation === 'Patient' ? 20 : n.relation ? 15 : 7);
 const colorOf = (n) => (n.relation === 'Patient' ? COLOR.patient : n.relation ? COLOR[n.group] || COLOR.family : COLOR.theme);
-const LINK = { spouse: [58, 0.9], parent: [105, 0.55], sibling: [90, 0.35], friend: [150, 0.12], care: [150, 0.12], about: [82, 0.15] };
+const LINK = { family: [120, 0.3], spouse: [58, 0.9], parent: [105, 0.55], sibling: [90, 0.35], friend: [150, 0.12], care: [150, 0.12], about: [82, 0.15] };
 const QUESTIONS = ['Who brings the flowers?', 'Tell me about her husband', 'Who can sit with her in the garden?', 'Who helps with tea?', 'Who knows about Mysuru?'];
 
 function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height }) {
@@ -25,7 +26,7 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
     const ns = nodes.map((n) => {
       let p = pos.current.get(n.id);
       if (!p) {
-        const partner = n.added ? edges.map((e) => (e.source === n.id ? e.target : e.target === n.id ? e.source : null)).filter(Boolean).map((o) => pos.current.get(o)).find(Boolean) : null;
+        const partner = (n.added || pos.current.size > 0) ? edges.map((e) => (e.source === n.id ? e.target : e.target === n.id ? e.source : null)).filter(Boolean).map((o) => pos.current.get(o)).find(Boolean) : null;
         p = partner ? { x: partner.x + (Math.random() - 0.5) * 50, y: partner.y + (Math.random() - 0.5) * 50 } : { x: (Math.random() - 0.5) * 500, y: (n.gen ?? 0) * GAP + (Math.random() - 0.5) * 40 };
       }
       return { ...n, ...p, r: radius(n) };
@@ -87,7 +88,7 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
         if (flow) { const v = Math.max(a.a, b.a); g.strokeStyle = `rgba(255,205,110,${0.35 + v * 0.65})`; g.lineWidth = (2 + v * 3) / k; g.setLineDash([]); }
         else if (l.type === 'spouse') { g.strokeStyle = dim ? 'rgba(232,160,191,0.18)' : '#E8A0BF'; g.lineWidth = 3 / k; g.setLineDash([]); }
         else if (l.type === 'parent') { g.strokeStyle = dim ? 'rgba(160,172,186,0.15)' : 'rgba(160,172,186,0.7)'; g.lineWidth = 1.5 / k; g.setLineDash([]); }
-        else if (l.type === 'sibling') { g.strokeStyle = dim ? 'rgba(160,172,186,0.15)' : 'rgba(160,172,186,0.7)'; g.lineWidth = 1.5 / k; g.setLineDash([6 / k, 4 / k]); }
+        else if (l.type === 'sibling' || l.type === 'family') { g.strokeStyle = dim ? 'rgba(160,172,186,0.15)' : 'rgba(160,172,186,0.7)'; g.lineWidth = 1.5 / k; g.setLineDash([6 / k, 4 / k]); }
         else if (l.type === 'about') { g.strokeStyle = dim ? 'rgba(196,181,253,0.06)' : 'rgba(196,181,253,0.28)'; g.lineWidth = 1 / k; g.setLineDash([]); }
         else { g.strokeStyle = dim ? 'rgba(111,208,192,0.15)' : 'rgba(111,208,192,0.7)'; g.lineWidth = 1.6 / k; g.setLineDash([2 / k, 5 / k]); }
         g.beginPath(); g.moveTo(l.source.x, l.source.y); g.lineTo(l.target.x, l.target.y); g.stroke();
@@ -155,9 +156,14 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
   );
 }
 
-export default function FamilyWeb() {
-  const [fam, setFam] = useState(() => ({ people: SAMPLE.people.map((p) => ({ ...p })), themes: SAMPLE.themes.map((t) => ({ ...t })), edges: SAMPLE.edges.map((e) => ({ ...e })) }));
-  const [selected, setSelected] = useState('lakshmi');
+const sampleFam = () => ({ people: SAMPLE.people.map((p) => ({ ...p })), themes: SAMPLE.themes.map((t) => ({ ...t })), edges: SAMPLE.edges.map((e) => ({ ...e })) });
+const SAY = { spouse: 'Spouse', child: 'Child', parent: 'Parent', sibling: 'Sibling', friend: 'Friend', carer: 'Carer', doctor: 'Doctor' };
+
+export default function FamilyWeb({ pid, canAdd = false }) {
+  const [fam, setFam] = useState({ people: [], themes: [], edges: [] });
+  const [loaded, setLoaded] = useState(false);
+  const [sample, setSample] = useState(false); // the example family, for when nobody has been added yet
+  const [selected, setSelected] = useState('patient');
   const [themes, setThemes] = useState(true);
   const [query, setQuery] = useState('');
   const [act, setAct] = useState(null);
@@ -165,6 +171,25 @@ export default function FamilyWeb() {
   const [born, setBorn] = useState(null);
   const [toast, setToast] = useState(null);
   const [form, setForm] = useState({ name: '', relation: 'child', passed: false });
+
+  // The web is worked out from the patient's records. Look again now and then, so new people, places and diary lines appear by themselves.
+  const known = useRef(null);
+  const load = useCallback(async () => {
+    try {
+      const d = await api.get(`/api/patients/${pid}/family-web`);
+      const ids = new Set(d.people.map((p) => p.id));
+      if (known.current) { const fresh = d.people.filter((p) => !known.current.has(p.id)); if (fresh.length) { setBorn({ id: fresh[fresh.length - 1].id, at: performance.now() }); setToast({ tone: 'sage', t: `${fresh.map((p) => p.label).join(', ')} joined the web.` }); } }
+      known.current = ids; setFam((cur) => (JSON.stringify(cur) === JSON.stringify(d) ? cur : { people: d.people, themes: d.themes, edges: d.edges })); setLoaded(true);
+    } catch { setLoaded(true); }
+  }, [pid]);
+  useEffect(() => {
+    if (sample) return undefined;
+    load(); const t = setInterval(load, 12000); const vis = () => { if (document.visibilityState === 'visible') load(); };
+    document.addEventListener('visibilitychange', vis); return () => { clearInterval(t); document.removeEventListener('visibilitychange', vis); };
+  }, [load, sample]);
+  const empty = loaded && !sample && fam.people.length <= 1;
+  const showSample = () => { setSample(true); setFam(sampleFam()); setSelected('lakshmi'); setAct(null); setToast(null); };
+  const showReal = () => { setSample(false); known.current = null; setFam({ people: [], themes: [], edges: [] }); setSelected('patient'); setAct(null); setToast(null); };
 
   const all = useMemo(() => [...fam.people, ...fam.themes], [fam]);
   const byId = useMemo(() => new Map(all.map((n) => [n.id, n])), [all]);
@@ -191,16 +216,26 @@ export default function FamilyWeb() {
     setSelected(seeds.sort((a, b) => b.score - a.score)[0].id);
   }, [query, all, fam]);
 
-  const add = (e) => {
+  const add = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) return setToast({ tone: 'terra', t: 'Enter a name.' });
+    if (!sample) { // a real person: saved as a contact, and the web places them from the words of the relationship
+      const patientNode = fam.people.find((p) => p.relation === 'Patient');
+      const rel = `${SAY[form.relation]}${sel && sel.id !== patientNode?.id && sel.contactId ? ` of ${sel.label}` : ''}${form.passed ? ', late' : ''}`;
+      try {
+        await api.post(`/api/patients/${pid}/contacts`, { name: form.name.trim(), relationship: rel.slice(0, 60) });
+        setForm({ ...form, name: '', passed: false }); await load();
+      } catch (er) { setToast({ tone: 'terra', t: er.message }); }
+      return undefined;
+    }
     try {
       const out = addPerson(fam, { name: form.name, relation: form.relation, toId: selected, passed: form.passed });
       setFam(out.state); setSelected(out.id); setBorn({ id: out.id, at: performance.now() }); setAct(null);
       setToast({ tone: 'sage', t: `Added ${form.name.trim()}. Connected to ${out.linked.join(', ')}.` }); setForm({ ...form, name: '', passed: false });
     } catch { setToast({ tone: 'terra', t: 'Pick a person in the web first.' }); }
   };
-  const reset = () => { setFam({ people: SAMPLE.people.map((p) => ({ ...p })), themes: SAMPLE.themes.map((t) => ({ ...t })), edges: SAMPLE.edges.map((x) => ({ ...x })) }); setAct(null); setSelected('lakshmi'); setToast(null); };
+  const reset = () => { setFam(sampleFam()); setAct(null); setSelected('lakshmi'); setToast(null); };
+  const questions = sample ? QUESTIONS : [...fam.themes.slice(0, 3).map((t) => `Who knows about ${t.label.toLowerCase()}?`), 'Who looks after her?'].slice(0, 4);
   const links = fam.edges.filter((e) => e.source === selected || e.target === selected).map((e) => ({ n: byId.get(e.source === selected ? e.target : e.source), type: e.type })).filter((x) => x.n);
   const contextText = pool.map((r) => `[${r.a.toFixed(2)}] ${r.line}`).join('\n');
 
@@ -209,9 +244,18 @@ export default function FamilyWeb() {
       <div className="flex flex-wrap items-end gap-3">
         <div className="mr-auto"><H2 hint="The people in a life, and what connects them. Ask a question and watch the glow spread: what lights up is the pool of context an AI model would be given.">Family web</H2></div>
         <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" className="h-5 w-5 accent-[var(--c-terra)]" checked={themes} onChange={(e) => setThemes(e.target.checked)} />Show memories and themes</label>
-        <Btn kind="ghost" onClick={reset}>Reset the sample</Btn>
+        {sample ? <><Btn kind="ghost" onClick={reset}>Reset the example</Btn><Btn kind="ghost" onClick={showReal}>Back to their family</Btn></> : <Btn kind="ghost" onClick={load}>Refresh</Btn>}
       </div>
-      <Notice tone="gold">Sample family for now. People you add here are not saved, and the links are not yet read from the patient’s own records. That comes with the memory layer.</Notice>
+      {sample
+        ? <Notice tone="gold">An example family, to try things out. Nothing you add here is saved.</Notice>
+        : <p className="text-sm text-muted">Built from the patient file: the people, places and likes, with what the memories and diary say about each person. It grows by itself as records are added.</p>}
+      {empty && (
+        <Card className="p-6 text-center space-y-3">
+          <p className="font-display text-xl font-bold">No family in the web yet</p>
+          <p className="text-muted">{canAdd ? 'Add people from the form on the right, or in the People tab. Say how they are related (a daughter, a neighbour, "Meera’s son") and they are placed and connected for you.' : 'People appear here once the Memora team adds them to the patient file.'}</p>
+          <Btn kind="ghost" onClick={showSample}>See an example family</Btn>
+        </Card>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
         <div className="space-y-3">
@@ -220,7 +264,7 @@ export default function FamilyWeb() {
             <Btn type="submit">Ask</Btn>
             {act && <Btn kind="ghost" type="button" onClick={() => { setAct(null); setQuery(''); }}>Clear</Btn>}
           </form>
-          <div className="flex flex-wrap gap-2">{QUESTIONS.map((q) => <button key={q} type="button" className="rounded-full border border-line bg-sand px-3 py-1 text-sm font-semibold text-muted hover:text-ink" onClick={() => ask(q)}>{q}</button>)}</div>
+          <div className="flex flex-wrap gap-2">{questions.map((q) => <button key={q} type="button" className="rounded-full border border-line bg-sand px-3 py-1 text-sm font-semibold text-muted hover:text-ink" onClick={() => ask(q)}>{q}</button>)}</div>
           <Card className="p-2"><Canvas nodes={nodes} edges={edges} selected={selected} onSelect={setSelected} act={act} reveal={reveal} born={born} height={560} /></Card>
           <p className="text-xs text-muted">Scroll to zoom, drag the background to move, drag a person to pull them. Click a person to select them; the new person you add is connected to the selected one.</p>
         </div>
@@ -259,7 +303,7 @@ export default function FamilyWeb() {
             </Card>
           )}
 
-          <Card className="p-5 space-y-3">
+          {(sample || canAdd) && <Card className="p-5 space-y-3">
             <div><p className="font-display text-xl font-bold">Add a person</p><p className="text-sm text-muted">To {sel ? <b>{sel.label}</b> : 'the selected person'}. They are placed in the right generation and joined to the people they would be connected to.</p></div>
             <form className="space-y-3" onSubmit={add}>
               <input className="input" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} aria-label="Name of the new person" />
@@ -269,8 +313,8 @@ export default function FamilyWeb() {
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5 accent-[var(--c-terra)]" checked={form.passed} onChange={(e) => setForm({ ...form, passed: e.target.checked })} />Has passed away</label>
               <Btn type="submit">Add to the web</Btn>
             </form>
-            {toast && <Notice tone={toast.tone}>{toast.t}</Notice>}
-          </Card>
+          </Card>}
+          {toast && <Notice tone={toast.tone}>{toast.t}</Notice>}
         </div>
       </div>
     </div>

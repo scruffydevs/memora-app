@@ -114,3 +114,48 @@ test('the context pool is what a model would be handed: strongest first, with fa
   const raghav = contextPool(nodes, SAMPLE.edges, spread(SAMPLE.edges, [{ id: 'raghav', score: 1 }]), { limit: 3 }).find((r) => r.id === 'raghav');
   assert.match(raghav.line, /passed away 2019/);
 });
+
+// ---------- built from real records ----------
+import { buildFamily, parseRelation } from '../shared/family.js';
+const C = (id, name, relationship, mention = '') => ({ id, name, relationship, mention });
+
+test('relationship words are read: kind, who they are relative to, and whether they have passed away', () => {
+  const cs = [C(1, 'Meera', 'Daughter'), C(2, 'Karthik', "Meera's husband"), C(3, 'Raghav', 'Husband, late')];
+  assert.equal(parseRelation('Daughter', cs, 1).kind, 'child');
+  const k = parseRelation("Meera's husband", cs, 2);
+  assert.equal(k.kind, 'spouse'); assert.equal(k.anchorId, 1);
+  assert.equal(parseRelation('Husband, late', cs, 3).passed, true);
+  assert.equal(parseRelation('Son-in-law', cs, 9).kind, 'inlaw');
+  assert.equal(parseRelation('Neurologist', cs, 9).kind, 'doctor');
+  assert.equal(parseRelation('', cs, 9).known, false);
+});
+
+test('the web builds itself from the records: generations, both parents, in-laws, grandchildren, care circle', () => {
+  const contacts = [C(1, 'Raghav', 'Husband, late'), C(2, 'Meera', 'Daughter', 'Visits on Sundays'), C(3, 'Karthik', "Meera's husband"),
+    C(4, 'Aarav', "Meera's son"), C(5, 'Sunita', 'Home carer'), C(6, 'Dr Rao', 'Neurologist'), C(7, 'Gopal', 'Brother')];
+  const f = buildFamily({ patient: { id: 1, name: 'Lakshmi' }, contacts, places: [{ id: 1, label: 'The garden' }], likes: ['old film songs'], calming: [], memories: [], entries: [] });
+  const by = (n) => f.people.find((p) => p.label === n);
+  assert.equal(by('Lakshmi').gen, 0); assert.equal(by('Raghav').passed, true);
+  assert.equal(by('Meera').gen, 1); assert.equal(by('Aarav').gen, 2);
+  const has = (a, b, t) => f.edges.some((e) => e.type === t && ((e.source === a.id && e.target === b.id) || (e.source === b.id && e.target === a.id)));
+  assert.ok(has(by('Lakshmi'), by('Meera'), 'parent') && has(by('Raghav'), by('Meera'), 'parent'), 'a child joins both parents');
+  assert.ok(has(by('Meera'), by('Karthik'), 'spouse'));
+  assert.ok(has(by('Meera'), by('Aarav'), 'parent') && has(by('Karthik'), by('Aarav'), 'parent'), 'a grandchild joins the couple');
+  assert.ok(has(by('Lakshmi'), by('Sunita'), 'care') && has(by('Lakshmi'), by('Dr Rao'), 'care'));
+  assert.ok(has(by('Lakshmi'), by('Gopal'), 'sibling'));
+  assert.deepEqual(by('Meera').facts, ['Visits on Sundays']);
+  assert.ok(f.themes.some((t) => t.label === 'The garden') && f.themes.some((t) => t.label === 'old film songs'));
+  assert.ok(f.edges.every((e) => [...f.people, ...f.themes].some((n) => n.id === e.source) && [...f.people, ...f.themes].some((n) => n.id === e.target)));
+});
+
+test('new records grow the web: a diary line links a person to a theme and becomes a fact about them', () => {
+  const base = { patient: { id: 1, name: 'Lakshmi' }, contacts: [C(1, 'Anitha', 'Neighbour')], places: [{ id: 1, label: 'The garden' }], likes: ['jasmine flowers'], calming: [], memories: [] };
+  const before = buildFamily({ ...base, entries: [] });
+  assert.equal(before.stats.themeLinks, 0);
+  const after = buildFamily({ ...base, entries: [{ id: 1, text: 'Anitha brought jasmine flowers and sat in the garden.', contacts: [1] }] });
+  assert.equal(after.stats.themeLinks, 2);
+  assert.ok(after.people.find((p) => p.label === 'Anitha').facts[0].includes('jasmine'));
+  // an in-law with nobody to attach to still lands in the right generation
+  const lone = buildFamily({ patient: { id: 1, name: 'L' }, contacts: [C(1, 'Priya', 'Daughter-in-law')], places: [], likes: [], calming: [], memories: [], entries: [] });
+  assert.equal(lone.people.find((p) => p.label === 'Priya').gen, 1);
+});

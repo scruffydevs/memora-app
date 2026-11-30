@@ -350,3 +350,15 @@ test('the vault graph: every kind of note, the links between them, review flags,
   assert.equal((await admin('GET', url('/graph', P2.id))).status, 200);
   assert.equal((await admin('GET', '/api/patients/99999/graph')).status, 404);
 });
+
+test('the family web is built from the records, grows with new ones, and is team and patient only', async () => {
+  const before = (await admin('GET', url('/family-web'))).json;
+  assert.ok(before.people.some((p) => p.relation === 'Patient'));
+  assert.ok(before.people.some((p) => p.contactId === meera.id), 'a contact is a person in the web');
+  const c = (await q("INSERT INTO contacts (patient_id, name, relationship, mention) VALUES ($1,'Zubin','Neighbour','Waters the plants') RETURNING id", [P.id])).rows[0];
+  const after = (await admin('GET', url('/family-web'))).json;
+  assert.equal(after.people.length, before.people.length + 1, 'a new contact appears with no other step');
+  assert.deepEqual(after.people.find((p) => p.contactId === c.id).facts, ['Waters the plants']);
+  assert.equal((await alice('GET', url('/family-web'))).status, 403);
+  assert.equal((await admin('GET', '/api/patients/99999/family-web')).status, 404);
+});
