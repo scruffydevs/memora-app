@@ -24,7 +24,7 @@ The prototype uses synthetic or volunteer data only. It is not a diagnostic tool
 - Voice Diary: ElevenLabs speech-to-text and text-to-speech, per-patient voice settings, live transcript while speaking
 - A supportive voice layer: never contradicts the patient, tells the caregiver instead
 - Recall practice: the agent waits, nudges only after a team-set waiting time (adapted per person), and a nudge may quote a recent shared moment with the name removed
-- Live camera view as a stand-in for smart glasses: on-device face marking and on-device face matching against stored photos of people who agreed (prototype, not a safety system); nothing from the camera is stored
+- Live camera view as a stand-in for smart glasses: on-device face marking and matching against stored photos of people who agreed (prototype, not a safety system); a face matching no one leaves one encrypted snapshot, held as a blank "New person" for a caregiver to name or reject
 - Remind tab: belongings, things to remember, to-dos and appointments, sorted from diary lines and what the camera sees
 - Safe zones on a Google Map with caregiver alerts
 - Captured tab: what the voice and camera produced and what each became in memory

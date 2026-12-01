@@ -84,7 +84,7 @@ export function syncAcquaintances(id) {
     for (const [k, f] of found) for (const s of f.src.values()) await q('INSERT INTO acquaintance_mentions (acquaintance_id, source_table, source_id, ts) VALUES ($1,$2,$3,$4)', [ids.get(k), s.table, s.id, s.ts]);
     for (const [a, b, type] of links.values()) if (ids.has(a) && ids.has(b)) await q('INSERT INTO acquaintance_links (patient_id, a_id, b_id, type) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [id, ids.get(a), ids.get(b), type]);
     // someone only ever noticed in lines that are gone, and never decided on, is no longer there
-    await q("DELETE FROM acquaintances WHERE patient_id=$1 AND status='noticed' AND contact_id IS NULL AND NOT (id = ANY($2::bigint[]))", [id, [...ids.values()]]);
+    await q("DELETE FROM acquaintances WHERE patient_id=$1 AND status='noticed' AND contact_id IS NULL AND snapshot_id IS NULL AND NOT (id = ANY($2::bigint[]))", [id, [...ids.values()]]);
     return { people: found.size };
   });
   locks.set(id, run);
@@ -93,7 +93,7 @@ export function syncAcquaintances(id) {
 
 // Everything about one patient's people web, for the screens: each person with what is known and what they are connected to.
 export async function readAcquaintances(id) {
-  const people = (await q(`SELECT id, name, relation_hint, first_seen, last_seen, mentions, days, status, contact_id, decided_by
+  const people = (await q(`SELECT id, name, relation_hint, first_seen, last_seen, mentions, days, status, contact_id, decided_by, snapshot_id
                              FROM acquaintances WHERE patient_id=$1 AND status <> 'dismissed' ORDER BY last_seen DESC NULLS LAST, id DESC`, [id])).rows;
   const mentions = (await q('SELECT m.acquaintance_id, m.source_table, m.source_id, m.ts FROM acquaintance_mentions m JOIN acquaintances a ON a.id=m.acquaintance_id WHERE a.patient_id=$1 ORDER BY m.ts DESC', [id])).rows;
   const eIds = [...new Set(mentions.filter((m) => m.source_table === 'entries').map((m) => m.source_id))];

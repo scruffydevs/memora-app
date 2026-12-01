@@ -4,7 +4,7 @@ import { wrap } from '../util.js';
 import { requireTeamOrPatient, rateLimit } from '../auth.js';
 import { record } from '../activity.js';
 import { openRouterEnabled } from '../llm.js';
-import { encryptionReady } from '../crypto.js';
+import { encryptionReady, encrypt, decrypt } from '../crypto.js';
 import { enrolled, whoIsInView } from '../vision.js';
 import { startRecallFor } from '../recall.js';
 
@@ -79,6 +79,48 @@ r.post('/patients/:id/vision/unknown', requireTeamOrPatient, rateLimit((req) => 
   const row = (await q(`INSERT INTO unknown_faces (patient_id, day, seen) VALUES ($1, now()::date, 1) ON CONFLICT (patient_id, day) DO UPDATE SET seen = unknown_faces.seen + 1 RETURNING seen`, [id])).rows[0];
   res.json({ seen_today: row.seen });
 }));
+// One small snapshot of that face, kept encrypted and held as a blank "New person" card in the people web. It is never used to recognise anyone
+// until a caregiver names them, notes their agreement and adds a photo in People. A caregiver can reject it, which deletes the snapshot.
+const SNAP = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/;
+const MAX_WAITING = 5;
+r.post('/patients/:id/vision/snapshot', requireTeamOrPatient, rateLimit((req) => `snap|${req.user.id}`, { max: 12, windowMs: 60 * 1000 }), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await consented(id))) return res.status(403).json({ error: 'camera_consent_required' });
+  if (!encryptionReady()) return res.status(503).json({ error: 'photo_encryption_not_configured' });
+  const m = SNAP.exec(req.body?.image || '');
+  if (!m) return res.status(400).json({ error: 'a jpeg snapshot is required' });
+  const buf = Buffer.from(m[1], 'base64');
+  if (buf.length > 200_000) return res.status(413).json({ error: 'snapshot too large' });
+  const waiting = (await q("SELECT count(*)::int AS n FROM acquaintances WHERE patient_id=$1 AND snapshot_id IS NOT NULL AND status='noticed'", [id])).rows[0].n;
+  if (waiting >= MAX_WAITING) return res.json({ saved: false, reason: 'enough_waiting' });
+  const { iv, data } = encrypt(buf);
+  const snap = (await q("INSERT INTO face_snapshots (patient_id, mime, iv, data) VALUES ($1,'image/jpeg',$2,$3) RETURNING id", [id, iv, data])).rows[0];
+  const n = (await q('SELECT count(*)::int AS n FROM acquaintances WHERE patient_id=$1 AND snapshot_id IS NOT NULL', [id])).rows[0].n + 1;
+  const a = (await q(`INSERT INTO acquaintances (patient_id, name, name_key, relation_hint, first_seen, last_seen, status, snapshot_id)
+                        VALUES ($1,$2,$3,'seen by the camera', now(), now(), 'noticed', $4) RETURNING id`, [id, `New person ${n}`, `new-person-${n}-${snap.id}`, snap.id])).rows[0];
+  record('vision', id, 'A face matching no one was seen more than once; one snapshot is held for a caregiver to review (name and agreement first)');
+  res.status(201).json({ saved: true, acquaintance_id: a.id });
+}));
+
+const staffOnly = (req, res, next) => (req.user?.role === 'patient' ? res.status(403).json({ error: 'forbidden' }) : next());
+r.get('/patients/:id/vision/snapshot/:sid', staffOnly, wrap(async (req, res) => {
+  const p = (await q('SELECT mime, iv, data FROM face_snapshots WHERE id=$1 AND patient_id=$2', [Number(req.params.sid), Number(req.params.id)])).rows[0];
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  res.set('Content-Type', p.mime).set('Cache-Control', 'private, no-store').send(decrypt(p.iv, p.data));
+}));
+
+// Give the new person a name. Their agreement and photo are then added in People, as for anyone else.
+r.post('/patients/:id/vision/snapshot/:sid/name', staffOnly, wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const name = String(req.body?.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+  if (name.length < 2) return res.status(400).json({ error: 'a name is required' });
+  const key = name.toLowerCase();
+  if ((await q('SELECT 1 FROM acquaintances WHERE patient_id=$1 AND name_key=$2', [id, key])).rows.length) return res.status(409).json({ error: 'name_in_use' });
+  const row = (await q("UPDATE acquaintances SET name=$3, name_key=$4, status='confirmed', decided_by=$5, decided_at=now() WHERE patient_id=$1 AND snapshot_id=$2 RETURNING id", [id, Number(req.params.sid), name, key, req.user.name])).rows[0];
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  res.json({ id: row.id, name });
+}));
+
 r.get('/patients/:id/vision/unknown', wrap(async (req, res) => res.json({ seen_today: (await q('SELECT seen FROM unknown_faces WHERE patient_id=$1 AND day=now()::date', [req.params.id])).rows[0]?.seen ?? 0 })));
 
 export default r;

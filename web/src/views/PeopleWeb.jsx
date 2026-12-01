@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Snapshot from './Snapshot.jsx';
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation } from 'd3-force';
 import { api } from '../api.js';
 import { Btn, Card, Chip, H2, Notice, dateTime } from '../ui.jsx';
@@ -122,6 +123,7 @@ export default function PeopleWeb({ pid, patientName = 'The patient', canAddPeop
                   {sel.contact_id ? <Chip tone="gold">In the family web</Chip> : sel.status === 'noticed' ? <Chip tone="sage">Waiting for a person to check</Chip> : <Chip tone="sage">Confirmed</Chip>}
                   {sel.relation_hint && <Chip>{sel.relation_hint}</Chip>}
                 </div>
+                {sel.snapshot_id && <div className="flex items-center gap-3"><Snapshot pid={pid} id={sel.snapshot_id} size={96} /><p className="text-sm text-muted">Seen by the camera, matching no one. Left blank for a caregiver: name them in Review and note their agreement.</p></div>}
                 <h3 className="font-display text-2xl font-bold leading-tight">{sel.name}</h3>
                 <p className="text-sm text-muted">Named in {sel.mentions} place{sel.mentions === 1 ? '' : 's'} on {sel.days} day{sel.days === 1 ? '' : 's'}. First {dateTime(sel.first_seen)}, last {dateTime(sel.last_seen)}.</p>
                 {sel.memories.length > 0 && <div><p className="label">What Memora learned</p><ul className="list-disc pl-5 space-y-1">{sel.memories.map((m) => <li key={m.id}>{m.text}{m.status === 'candidate' && <span className="ml-2 text-xs text-muted">(waiting for review)</span>}</li>)}</ul></div>}

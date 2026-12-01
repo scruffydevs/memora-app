@@ -958,3 +958,30 @@ test('captured: the team sees what the voice and camera produced and what it bec
   assert.ok(Array.isArray(c.json.practice) && Array.isArray(c.json.seen) && Array.isArray(c.json.trail));
   _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
 });
+
+test('unknown face snapshot: held as a blank new person, only the team sees it, naming or rejecting it is the caregiver\'s, and rejecting deletes it', async () => {
+  process.env.PHOTO_ENC_KEY = 'ab'.repeat(32);
+  const snap = `data:image/jpeg;base64,${Buffer.from('a small face').toString('base64')}`;
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': false } });
+  assert.equal((await admin('POST', url('/vision/snapshot'), { image: snap })).status, 403, 'camera consent first');
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true } });
+  assert.equal((await admin('POST', url('/vision/snapshot'), { image: 'nope' })).status, 400);
+  const a = await admin('POST', url('/vision/snapshot'), { image: snap });
+  assert.equal(a.status, 201); assert.equal(a.json.saved, true);
+  const card = (await admin('GET', url('/acquaintances'))).json.people.find((p) => p.id === a.json.acquaintance_id || String(p.id) === String(a.json.acquaintance_id));
+  assert.ok(card && card.snapshot_id && /^New person/.test(card.name) && card.status === 'noticed', 'a blank new person card');
+  const img = await admin('GET', url(`/vision/snapshot/${card.snapshot_id}`));
+  assert.equal(img.status, 200);
+  // naming it keeps it; a name already in use is refused
+  const named = await admin('POST', url(`/vision/snapshot/${card.snapshot_id}/name`), { name: 'Anita Rao' });
+  assert.equal(named.status, 200);
+  const b = await admin('POST', url('/vision/snapshot'), { image: snap });
+  assert.equal((await admin('POST', url(`/vision/snapshot/${(await q('SELECT snapshot_id FROM acquaintances WHERE id=$1', [b.json.acquaintance_id])).rows[0].snapshot_id}/name`), { name: 'anita rao' })).status, 409);
+  // rejecting deletes the snapshot itself
+  const sid = (await q('SELECT snapshot_id FROM acquaintances WHERE id=$1', [b.json.acquaintance_id])).rows[0].snapshot_id;
+  assert.equal((await admin('POST', `/api/acquaintances/${b.json.acquaintance_id}/dismiss`)).status, 200);
+  assert.equal((await q('SELECT 1 FROM face_snapshots WHERE id=$1', [sid])).rows.length, 0);
+  // at most five wait at once
+  for (let i = 0; i < 5; i++) await admin('POST', url('/vision/snapshot'), { image: snap });
+  assert.equal((await admin('POST', url('/vision/snapshot'), { image: snap })).json.saved, false);
+});

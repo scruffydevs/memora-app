@@ -126,3 +126,15 @@ export function fileToDataUrl(file, max = 512) {
     img.src = URL.createObjectURL(file);
   });
 }
+
+// The snapshot of a face the camera saw that matched no one: team and caregivers only, fetched as a blob like photos.
+export async function snapshotUrl(pid, sid) {
+  const key = `snap-${sid}`;
+  if (blobCache.has(key)) return blobCache.get(key);
+  const init = authInit();
+  const res = await fetch(`${BASE}/api/patients/${pid}/vision/snapshot/${sid}`, { credentials: init.credentials, headers: init.headers });
+  if (!res.ok) throw new ApiError('snapshot_unavailable');
+  const url = URL.createObjectURL(await res.blob());
+  blobCache.set(key, url);
+  return url;
+}

@@ -15,7 +15,7 @@ export default function Captured({ pid }) {
   if (!x) return <p className="text-muted">{d.error ? 'Could not load this.' : 'Loading…'}</p>;
   return (
     <div className="space-y-4">
-      <H2 hint="Everything the spoken diary and the camera have produced for this patient, and what each one became. It refreshes by itself. Nothing from the camera is kept as a picture.">Captured by voice and camera</H2>
+      <H2 hint="Everything the spoken diary and the camera have produced for this patient, and what each one became. It refreshes by itself. The only picture ever kept is one small encrypted snapshot of a face that matched no one, held for a caregiver.">Captured by voice and camera</H2>
 
       <Card className="p-5">
         <p className="font-display text-xl font-bold">Heard by the voice ({x.lines.length})</p>
@@ -54,7 +54,7 @@ export default function Captured({ pid }) {
           <div className="mt-3"><p className="label">Written down from practice</p>
             <ul className="space-y-1">{x.from_practice.map((m) => <li key={m.id} className="flex flex-wrap items-center gap-2 text-sm"><span>{m.text}</span><State s={m.status} /></li>)}</ul></div>
         )}
-        {x.unknown_faces_today > 0 && <div className="mt-3"><Notice tone="gold">{x.unknown_faces_today} time{x.unknown_faces_today === 1 ? '' : 's'} today a face matched no one in People. Only the count is kept.</Notice></div>}
+        {x.unknown_faces_today > 0 && <div className="mt-3"><Notice tone="gold">{x.unknown_faces_today} time{x.unknown_faces_today === 1 ? '' : 's'} today a face matched no one in People. Only the count is kept, plus at most a few held snapshots in Review.</Notice></div>}
       </Card>
 
       {x.seen.length > 0 && (

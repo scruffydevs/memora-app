@@ -16,6 +16,8 @@ r.get('/patients/:id/acquaintances', wrap(async (req, res) => {
 }));
 
 const decide = (status) => wrap(async (req, res) => {
+  // rejecting a "new person" from the camera deletes its snapshot
+  if (status === 'dismissed') await q('DELETE FROM face_snapshots WHERE id = (SELECT snapshot_id FROM acquaintances WHERE id=$1)', [Number(req.params.id)]);
   const row = (await q('UPDATE acquaintances SET status=$2, decided_by=$3, decided_at=now() WHERE id=$1 RETURNING id, patient_id, name', [Number(req.params.id), status, req.user.name])).rows[0];
   await audit(req.user.id, `person_${status}`, row.patient_id, `#${row.id}`);
   res.json({ id: row.id, status });

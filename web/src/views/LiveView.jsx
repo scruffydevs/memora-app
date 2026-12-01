@@ -40,7 +40,10 @@ export default function LiveView({ pid, demo = false, onSeen }) {
       if (!hit) { // look again in a few seconds; a face nobody matches after two looks is only counted (never saved), so a caregiver can be asked who it is
         const attempts = (track.attempts || 0) + 1; labels.current.set(track.id, 'Not recognised');
         tracker.current.mark(track.id, { sent: performance.now() - RESEND_MS + 6000, attempts });
-        if (attempts === 2) api.post(`/api/patients/${pid}/vision/unknown`).catch(() => {});
+        if (attempts === 2) { // counted, and one small snapshot is held (encrypted) as a blank new person for a caregiver to name or reject
+          api.post(`/api/patients/${pid}/vision/unknown`).catch(() => {});
+          try { api.post(`/api/patients/${pid}/vision/snapshot`, { image: cropFaceCanvas(video.current, track.box, 0.45, 224).toDataURL('image/jpeg', 0.85) }).catch(() => {}); } catch { /* no snapshot */ }
+        }
         return;
       }
       const out = await api.post(`/api/patients/${pid}/vision/seen`, { contact_id: hit.id });
@@ -133,7 +136,7 @@ export default function LiveView({ pid, demo = false, onSeen }) {
           </div>
         </div>
       )}
-      <p className="text-xs text-muted">Prototype: a small model on the phone, not a safety system. Faces are matched on the phone and no picture is ever kept or sent.</p>
+      <p className="text-xs text-muted">Prototype: a small model on the phone, not a safety system. Faces are matched on the phone and nothing is sent for a person Memora knows. A face it cannot match may leave one small snapshot, held for a caregiver.</p>
     </Card>
   );
 }
