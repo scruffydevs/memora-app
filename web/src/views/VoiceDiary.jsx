@@ -92,13 +92,13 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
       if (!token || !stream.current) return;
       const show = () => setLive([...liveWords.current.committed, liveWords.current.partial].filter(Boolean).join(' '));
       liveConn.current = await startLiveTranscript(stream.current, token, {
+        language: status.data?.language,
         onPartial: (t) => { liveWords.current.partial = t; show(); },
         onCommitted: (t) => { liveWords.current.committed.push(t); liveWords.current.partial = ''; show(); },
         onError: () => {},
       });
     } catch { /* the recorded clip is used instead */ }
   }
-  const liveText = () => [...liveWords.current.committed, liveWords.current.partial].filter(Boolean).join(' ').trim();
 
   async function start() {
     setErr(''); setReplay(null); clearTimeout(nudgeTimer.current); setDeadline(null); // they are talking again: no nudge while they try
@@ -112,7 +112,7 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
     const chunks = [];
     const r = new MediaRecorder(stream.current, mime ? { mimeType: mime } : undefined);
     r.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    r.onstop = () => { const blob = new Blob(chunks, { type: r.mimeType || mime || 'audio/webm' }); const words = liveText(); cleanup(); if (words.length > 1) sendLive(words); else send(blob); };
+    r.onstop = () => { const blob = new Blob(chunks, { type: r.mimeType || mime || 'audio/webm' }); cleanup(); send(blob); };
     r.start(); rec.current = r; setPhase('listening'); void openLive();
 
     // stop on its own: a pause after speaking, or the longest a turn can be
@@ -133,15 +133,10 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
   function stop() {
     if (rec.current && rec.current.state !== 'inactive') {
       setPhase('thinking'); const live = Boolean(liveConn.current); liveConn.current?.finish(); // let the live transcript finish the last phrase first
-      setTimeout(() => { if (rec.current?.state !== 'inactive') rec.current.stop(); }, live ? 700 : 0);
+      setTimeout(() => { if (rec.current?.state !== 'inactive') rec.current.stop(); }, live ? 150 : 0);
     }
   }
 
-  // The words came live while they spoke: send them as text, so there is no second wait for the clip to be transcribed.
-  async function sendLive(text) {
-    setPhase('thinking');
-    try { await handle(await api.post(`/api/patients/${pid}/voice/turn`, { text, live: true })); } catch (e) { setPhase('idle'); setErr(e.message); }
-  }
 
   async function handle(out) {
     setHeard(out.heard); setReply(out.reply); note(out.trace);

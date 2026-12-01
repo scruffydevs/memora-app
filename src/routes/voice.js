@@ -10,6 +10,7 @@ import { answerQuestion } from '../ask.js';
 import { voiceEnabled, transcribe, speak, isQuestion, speakable, libraryVoices, liveToken } from '../voice.js';
 import { ensureKnowledge } from '../knowledge.js';
 import { whereIs } from '../reminders.js';
+import { sttLanguage } from '../language.js';
 import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../supportive.js';
 
 const clipT = (t) => (String(t).length > 90 ? String(t).slice(0, 89) + '…' : String(t));
@@ -38,7 +39,7 @@ r.get('/patients/:id/voice/status', requireTeamOrPatient, wrap(async (req, res) 
   const p = (await q('SELECT id FROM patients WHERE id=$1', [id])).rows[0];
   if (!p) return res.status(404).json({ error: 'not_found' });
   const name = (await q('SELECT preferred_name FROM patient_profiles WHERE patient_id=$1', [id])).rows[0]?.preferred_name || null;
-  res.json({ available: voiceEnabled(), consent: await consented(id), name, team_text: req.user.role === 'admin' });
+  res.json({ available: voiceEnabled(), consent: await consented(id), language: await sttLanguage(id), name, team_text: req.user.role === 'admin' });
 }));
 
 // One spoken turn: hear it, then either answer it from what Memora knows or write it in the diary, and say the reply aloud.
@@ -57,7 +58,7 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
     const buf = Buffer.from(m[2], 'base64');
     if (buf.length > 2_000_000) return res.status(413).json({ error: 'too_large' });
     audioBytes = buf.length;
-    try { heard = await transcribe(buf, m[1]); } catch { return res.status(422).json({ error: 'could_not_hear' }); }
+    try { heard = await transcribe(buf, m[1], { language: await sttLanguage(id) }); } catch { return res.status(422).json({ error: 'could_not_hear' }); }
   } else if (typeof req.body?.text === 'string') heard = req.body.text.trim().slice(0, 1000);
   else return res.status(400).json({ error: 'audio_required' });
 

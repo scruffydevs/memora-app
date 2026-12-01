@@ -3,7 +3,6 @@ import { api, photoUrl } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
 import { createTracker, cropFaceCanvas, detectFaces, getStatus, loadDetector } from '../vision/faces.js';
 import { distance, fingerprint, learn, whoIs } from '../vision/recognise.js';
-import { startLiveTranscript } from '../voice/live.js';
 
 // The live camera view: stands in for the smart glasses until they are connected. The phone camera looks; a small detector on the phone
 // marks every face it sees. When a new face has stayed in view for a moment, a small crop of just that face is sent for recognition. If it
@@ -64,23 +63,42 @@ export default function LiveView({ pid, demo = false, onSeen }) {
     } catch { labels.current.set(track.id, 'Not recognised'); } finally { busy.current = false; }
   }
 
-  // Listen to the conversation while the camera is on: the words appear live and each finished phrase is written in the diary under the person in view.
-  // Only words are kept, never the sound. It runs only with the patient's voice agreement, and it shows plainly that it is listening.
+  // Listen to the conversation while the camera is on. The microphone is cut into phrases at the pauses; each phrase is sent as a short clip and heard by the
+  // same transcriber the voice agent uses (told the patient's language), then written in the diary under the person in view. The sound is not kept, only the
+  // words, and it shows plainly while it is listening. Stutters and mis-hearings are dropped on the server.
   async function listen() {
     setErr('');
     try {
-      const { token } = await api.post(`/api/patients/${pid}/voice/live-token`);
-      mic.current = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
-      conn.current = await startLiveTranscript(mic.current, token, {
-        onPartial: (t) => setHeard(t),
-        onCommitted: (t) => {
-          setHeard(t); const fresh = performance.now() - visible.current < 5000 ? subject.current : null; // only attach to someone who is still in view
-          api.post(`/api/patients/${pid}/vision/heard`, { text: t, ...(fresh || {}) }).catch(() => {});
-        },
-        onError: () => {},
-      });
-      setListening(true);
-    } catch { stopListening(); setErr('Could not start listening. Check the microphone and try again.'); }
+      mic.current = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    } catch { setErr('Could not start listening. Allow the microphone and try again.'); return; }
+    const stream0 = mic.current; const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
+    const ctx = new (window.AudioContext || window.webkitAudioContext)(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream0).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    let rec = null; let chunks = []; let speaking = false; let began = 0; let lastVoice = 0; let noise = 0.01; let spoke = false;
+    const begin = () => { const mine = []; chunks = mine; spoke = false; rec = new MediaRecorder(stream0, mime ? { mimeType: mime } : undefined); rec.ondataavailable = (e) => { if (e.data.size) mine.push(e.data); }; rec.start(); };
+    const cut = (keep) => { // end this phrase; send it if it held real speech, and start the next one straight away so no word is lost between
+      const r = rec; const had = spoke; const parts = chunks; const who = performance.now() - visible.current < 5000 ? subject.current : null;
+      rec = null; begin();
+      r.onstop = async () => {
+        if (!keep || !had || !parts.length) return;
+        const blob = new Blob(parts, { type: r.mimeType || mime || 'audio/webm' });
+        const reader = new FileReader(); reader.onloadend = async () => {
+          try { const out = await api.post(`/api/patients/${pid}/vision/heard`, { audio: reader.result, ...(who || {}) }); if (out.saved) setHeard(out.text); } catch { /* the next phrase will try again */ }
+        }; reader.readAsDataURL(blob);
+      };
+      if (r.state !== 'inactive') r.stop();
+    };
+    begin(); setListening(true);
+    const tick = setInterval(() => {
+      if (!mic.current) return;
+      an.getFloatTimeDomainData(buf); let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i]; const level = Math.sqrt(sum / buf.length);
+      const now = performance.now(); const loud = level > Math.max(0.025, noise * 3);
+      if (!speaking) noise = noise * 0.95 + level * 0.05;
+      if (loud) { lastVoice = now; if (!speaking) { speaking = true; began = now; } }
+      if (speaking && now - began > 500) spoke = true;
+      if (speaking && (now - lastVoice > 1100 || now - began > 20000)) { speaking = false; cut(now - began > 900); }
+    }, 100);
+    conn.current = { stop: () => { clearInterval(tick); try { ctx.close(); } catch { /* closed */ } if (rec && rec.state !== 'inactive') { rec.ondataavailable = null; rec.stop(); } rec = null; } };
   }
   function stopListening() { conn.current?.stop(); conn.current = null; mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; setListening(false); setHeard(''); }
 
@@ -160,7 +178,7 @@ export default function LiveView({ pid, demo = false, onSeen }) {
       {on && diag && <p className="text-xs text-muted tabular-nums">Face marker: {diag.state}{diag.progress ? ` · downloading ${diag.progress}` : ''}{diag.engine ? ` (${diag.engine})` : ''} · {diag.looks} looks · last saw {diag.last} · {diag.ms} ms{diag.error ? ` · ${diag.error}` : ''}{learning ? ` · learned faces: ${learning}` : ''}</p>}
       {err && <Notice tone="terra">{err}</Notice>}
       {note && <Notice tone="sage">{note}</Notice>}
-      {listening && <div className="rounded-xl border border-terra/40 bg-terra/10 px-3 py-2"><p className="text-sm font-semibold text-terra">● Listening to the conversation. Words only are kept, never the sound.</p>{heard && <p className="text-lg leading-snug">“{heard}”</p>}</div>}
+      {listening && <div className="rounded-xl border border-terra/40 bg-terra/10 px-3 py-2"><p className="text-sm font-semibold text-terra">● Listening to the conversation. Words only are kept, never the sound.</p>{heard ? <p className="text-lg leading-snug">Last heard: “{heard}”</p> : <p className="text-sm text-muted">Each phrase appears here a moment after it is said.</p>}</div>}
       <div className="flex flex-wrap gap-2">{on ? <Btn kind="ghost" onClick={stop}>Stop looking</Btn> : <Btn onClick={start}>Look around</Btn>}{on && s.listen && (listening ? <Btn kind="ghost" onClick={stopListening}>Stop listening</Btn> : <Btn kind="sage" onClick={listen}>Listen to the conversation</Btn>)}</div>
       {!canRecognise && <p className="text-sm text-muted">{demo ? 'Faces are marked on the phone. Recognising who they are needs a stored photo of each person who agreed (People tab); until then use the buttons below to pretend.' : 'Faces are marked on this phone. Recognising people needs photos of the people who agreed.'}</p>}
       {demo && (

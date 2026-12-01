@@ -9,9 +9,10 @@ const voiceId = () => process.env.ELEVENLABS_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL';
 // Settled and gentle: steady (high stability), natural rather than dramatic (no extra style), a little slower than usual.
 const voiceSettings = () => ({ stability: 0.78, similarity_boost: 0.8, style: 0, use_speaker_boost: true, speed: Number(process.env.ELEVENLABS_SPEED) || 0.9 });
 
-async function realTranscribe(buf, mime) {
+async function realTranscribe(buf, mime, o = {}) {
   const form = new FormData();
   form.append('model_id', process.env.ELEVENLABS_STT_MODEL || 'scribe_v1');
+  if (o.language) form.append('language_code', o.language);
   form.append('file', new Blob([buf], { type: mime || 'audio/webm' }), 'speech.webm');
   const res = await fetch(`${BASE}/speech-to-text`, { method: 'POST', headers: { 'xi-api-key': key() }, body: form, signal: AbortSignal.timeout(60000) });
   if (!res.ok) throw new Error(`VOICE_STT ${res.status}`);
@@ -37,7 +38,7 @@ async function realLiveToken() {
 }
 
 let impl = { transcribe: realTranscribe, speak: realSpeak, liveToken: realLiveToken };
-export const transcribe = (buf, mime) => impl.transcribe(buf, mime);
+export const transcribe = (buf, mime, opts) => impl.transcribe(buf, mime, opts);
 export const speak = (text, opts) => impl.speak(text, opts);
 export const liveToken = () => (impl.liveToken || realLiveToken)();
 export const _setVoiceForTests = (fake) => { impl = fake || { transcribe: realTranscribe, speak: realSpeak, liveToken: realLiveToken }; };

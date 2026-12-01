@@ -1009,3 +1009,21 @@ test('conversation while the camera is on: words only, written in the diary unde
   assert.equal((await admin('GET', url('/captured'))).json.newcomers.some((n) => n.name === 'Raksha Nair'), true);
   _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
 });
+
+test('camera conversation accuracy: clips go to the same transcriber with the patient\'s language, and stutters, mis-hearings and single sounds are dropped', async () => {
+  const { cleanHeard } = await import('../src/language.js');
+  assert.equal(cleanHeard('A-a-a-a-'), ''); assert.equal(cleanHeard('O-o-o-o-'), ''); assert.equal(cleanHeard('Hi, hi, hi.'), '');
+  assert.equal(cleanHeard('So, это бар.'), '', 'another script when English is expected');
+  assert.equal(cleanHeard('Ай-ай-ай.', 'hi'), '');
+  assert.equal(cleanHeard("That's a bank near the station."), "That's a bank near the station.");
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  const seen = [];
+  _setVoiceForTests({ transcribe: async (b, m, o) => { seen.push(o); return 'I work at the bakery by the station'; }, speak: async () => Buffer.from('mp3') });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true, 'consent.voice': true } });
+  const out = await admin('POST', url('/vision/heard'), { audio: `data:audio/webm;base64,${Buffer.from('clip').toString('base64')}` });
+  assert.equal(out.status, 201); assert.equal(out.json.text, 'I work at the bakery by the station');
+  assert.match(seen[0].language, /^[a-z]{2}$/, 'the transcriber is told the patient language');
+  assert.equal((await admin('POST', url('/vision/heard'), { text: 'Uh-uh-uh-uh' })).json.saved, false);
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});

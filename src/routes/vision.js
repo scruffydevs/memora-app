@@ -7,7 +7,8 @@ import { openRouterEnabled } from '../llm.js';
 import { encryptionReady, encrypt, decrypt } from '../crypto.js';
 import { enrolled, whoIsInView } from '../vision.js';
 import { startRecallFor } from '../recall.js';
-import { voiceEnabled } from '../voice.js';
+import { voiceEnabled, transcribe } from '../voice.js';
+import { sttLanguage, cleanHeard } from '../language.js';
 import { engine } from '../memory/engine.js';
 import { syncAcquaintances } from '../acquaintances.js';
 
@@ -113,8 +114,20 @@ r.post('/patients/:id/vision/snapshot', requireTeamOrPatient, rateLimit((req) =>
 r.post('/patients/:id/vision/heard', requireTeamOrPatient, rateLimit((req) => `heard|${req.user.id}`, { max: 90, windowMs: 60 * 1000 }), wrap(async (req, res) => {
   const id = Number(req.params.id);
   if (!(await consented(id)) || !(await voiceConsented(id))) return res.status(403).json({ error: 'camera_and_voice_consent_required' });
-  const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 600);
-  if (text.length < 3) return res.json({ saved: false });
+  // A finished phrase arrives as a short clip and is heard by the same transcriber the voice agent uses, told the patient's language. The clip is
+  // not kept. (Typed text is accepted too, for the demo.) Stutters, mis-hearings and single sounds are dropped.
+  const lang = await sttLanguage(id);
+  let text = '';
+  if (typeof req.body?.audio === 'string') {
+    const m = /^data:(audio\/[a-z0-9.+-]+)(?:;codecs=[a-z0-9.,+-]+)?;base64,([A-Za-z0-9+/=]+)$/i.exec(req.body.audio);
+    if (!m) return res.status(400).json({ error: 'audio_required' });
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length > 1_500_000) return res.status(413).json({ error: 'too_large' });
+    if (!voiceEnabled()) return res.status(503).json({ error: 'voice_unavailable' });
+    try { text = await transcribe(buf, m[1], { language: lang }); } catch { return res.status(422).json({ error: 'could_not_hear' }); }
+  } else text = String(req.body?.text || '');
+  text = cleanHeard(text.slice(0, 800), lang).slice(0, 600);
+  if (!text) return res.json({ saved: false, reason: 'not_speech' });
   let who = null; let contactId = null;
   if (req.body?.contact_id) {
     const c = (await q('SELECT id, name FROM contacts WHERE id=$1 AND patient_id=$2', [Number(req.body.contact_id), id])).rows[0];
@@ -127,9 +140,10 @@ r.post('/patients/:id/vision/heard', requireTeamOrPatient, rateLimit((req) => `h
   const row = (await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now(), $2, 'glasses', 1) RETURNING id", [id, line])).rows[0];
   if (contactId) await q('INSERT INTO entry_contacts (entry_id, contact_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [row.id, contactId]);
   record('vision', id, `A phrase heard while the camera was on was written in the diary${who ? ' under the person in view' : ''}; what is learned from it waits for a caregiver`);
-  void engine.onEntrySaved(row.id, 'patient');
+  // only a phrase with something in it is read for memories; "Hello" or "OK" would only add noise to the review queue
+  if (text.split(/\s+/).length >= 5) void engine.onEntrySaved(row.id, 'patient');
   void syncAcquaintances(id).catch(() => {});
-  res.status(201).json({ saved: true, with: who });
+  res.status(201).json({ saved: true, with: who, text });
 }));
 
 const staffOnly = (req, res, next) => (req.user?.role === 'patient' ? res.status(403).json({ error: 'forbidden' }) : next());

@@ -13,9 +13,9 @@ function toPcm16(input, fromRate) {
 }
 
 // Returns { stop(), finish() } or throws if the connection cannot be made. onPartial gets the words so far in this phrase; onCommitted each finished phrase.
-export function startLiveTranscript(stream, token, { onPartial, onCommitted, onError } = {}) {
+export function startLiveTranscript(stream, token, { onPartial, onCommitted, onError, language } = {}) {
   return new Promise((resolve, reject) => {
-    const url = `wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=vad&token=${encodeURIComponent(token)}`;
+    const url = `wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=scribe_v2_realtime&audio_format=pcm_16000&commit_strategy=vad&vad_silence_threshold_secs=1.2${language ? `&language_code=${encodeURIComponent(language)}` : ""}&token=${encodeURIComponent(token)}`;
     const ws = new WebSocket(url); let ctx; let proc; let src; let opened = false; let closed = false;
     const timer = setTimeout(() => { if (!opened) { try { ws.close(); } catch { /* closed */ } reject(new Error('live connection took too long')); } }, 8000);
 
