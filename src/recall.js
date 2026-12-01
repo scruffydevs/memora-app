@@ -6,6 +6,7 @@
 //   - the name is given only if the team allowed all four levels; saying the name themselves ends it with praise
 //   - the caregiver sees how each practice went (a care log note), so progress can be followed
 import { q } from './db.js';
+import { addCandidate } from './memory/store.js';
 import { buildFamily } from '../shared/family.js';
 import { withFacts } from './people.js';
 import { parseRelation } from '../shared/family.js';
@@ -59,14 +60,32 @@ async function findTarget(id, heard) {
   return c;
 }
 
-// The words of a nudge. Each says a little more; none says "you forgot".
-export function nudgeText(level, c) {
+// A recent moment the patient and this person shared, from what was written or learned: a diary line, a spoken note, a memory about them.
+// It is turned into a kind, short sentence with the name taken out, and anything that could upset (a fall, a row, an illness) is left out.
+const UPSET = /\b(fell|fall|upset|angry|shout|cried|crying|died|dead|passed away|argu|hospital|pain|scared|afraid|confus|wander|lost|hit|hurt|forgot|forgotten)\b/i;
+export async function recentMoment(patientId, c) {
+  const names = new RegExp(`\\b(${[c.name, firstName(c.name)].map(esc).join('|')})\\b`, 'i');
+  const rows = [
+    ...(await q('SELECT id, text, ts FROM entries WHERE patient_id=$1 ORDER BY ts DESC LIMIT 60', [patientId])).rows.map((r) => ({ ...r, kind: 'diary line' })),
+    ...(await q("SELECT id, text, created_at AS ts FROM memories WHERE patient_id=$1 AND status='active' AND tier >= 1 AND predicate NOT IN ('background','routine','communication') ORDER BY id DESC LIMIT 60", [patientId])).rows.map((r) => ({ ...r, kind: 'memory' })),
+  ].filter((r) => names.test(r.text)).sort((a, b) => new Date(b.ts) - new Date(a.ts));
+  for (const r of rows) {
+    const sentence = String(r.text).split(/(?<=[.!?])\s+/).find((s) => names.test(s));
+    if (!sentence || UPSET.test(sentence) || sentence.length > 160) continue;
+    const said = sentence.replace(new RegExp(names.source, 'gi'), 'this person').replace(/\s+/g, ' ').replace(/[.!?]+$/, '').replace(/^(?:the patient|she|he)\s+/i, '');
+    return { text: `Recently, ${said.charAt(0).toLowerCase()}${said.slice(1)}.`, source: { kind: r.kind, id: r.id } };
+  }
+  return null;
+}
+
+// The words of a nudge. Each says a little more; none says "you forgot". Level 2 uses a recent shared moment when there is one.
+export function nudgeText(level, c, moment = null) {
   const first = firstName(c.name);
   const scrubName = (t) => String(t || '').replace(new RegExp(`\\b(${[c.name, first].map(esc).join('|')})\\b`, 'gi'), 'they');
   if (level <= 1) return c.circle === 'close' ? 'This is someone from your family. Take your time.' : c.circle === 'carer' ? 'This is someone who helps look after you. Take your time.' : 'This is someone you know well. Take your time.';
   if (level === 2) {
     const rel = c.relationship && c.relationship.length <= 24 && !/'s\b/.test(c.relationship) ? c.relationship.toLowerCase() : null;
-    const fact = clip(scrubName(c.mention), 90);
+    const fact = moment ? moment.text : clip(scrubName(c.mention), 90);
     return [rel ? `This is your ${rel}.` : 'You know them well.', fact ? `${fact}.`.replace(/\.\.$/, '.') : ''].filter(Boolean).join(' ');
   }
   if (level === 3) return `Their name starts with ${first[0].toUpperCase()}. Does that help?`;
@@ -81,11 +100,27 @@ const openSession = async (id) => {
 };
 const contactOf = async (s) => (s.target_contact_id ? (await q('SELECT id, name, relationship, designation, circle, mention FROM contacts WHERE id=$1', [s.target_contact_id])).rows[0] : null);
 
+// How much longer or shorter than the team's waiting time this person gets, learned from how it has gone. Never below 3 seconds in total.
+const personExtra = async (patientId, contactId) => (await q('SELECT extra_seconds FROM recall_person_wait WHERE patient_id=$1 AND contact_id=$2', [patientId, contactId])).rows[0]?.extra_seconds ?? 0;
+export const waitFor = (set, extra) => Math.max(3, set.wait_seconds + extra);
+async function adapt(patientId, contactId, recalled, level) {
+  const step = recalled && level <= 1 ? 2 : (!recalled && level > 0) || level >= 3 ? -2 : 0; // quick: a little longer next time; a struggle: a little less
+  if (!step) return;
+  await q(`INSERT INTO recall_person_wait (patient_id, contact_id, extra_seconds, updated_at) VALUES ($1,$2,$3, now())
+           ON CONFLICT (patient_id, contact_id) DO UPDATE SET extra_seconds = LEAST(12, GREATEST(-6, recall_person_wait.extra_seconds + $3)), updated_at=now()`, [patientId, contactId, step]);
+}
+
 // Close the attempt and tell the caregiver how it went, in plain words.
 async function finish(s, recalled, how) {
   await q('UPDATE recall_sessions SET ended_at=now(), recalled=$2 WHERE id=$1', [s.id, recalled]);
   const c = await contactOf(s);
   if (!c) return;
+  await adapt(s.patient_id, c.id, recalled, s.level);
+  // What happened becomes a candidate memory a caregiver confirms, so the story of this person builds from real moments (never on its own)
+  if (recalled || s.level > 0) {
+    const text = recalled ? `Placed ${c.name} ${s.level ? 'after ' + s.level + ' gentle nudge' + (s.level === 1 ? '' : 's') : 'on their own'} when they came into view` : `Found it hard to place ${c.name} today; ${s.level} gentle nudge${s.level === 1 ? '' : 's'} given`;
+    await addCandidate({ patientId: s.patient_id, kind: 'event', predicate: 'event', text, tier: 1, confidence: 0.6, createdBy: 'Recall practice', subjectType: 'contact', subjectId: c.id, sources: [{ table: 'manual', id: null, tier: 1, note: 'recall practice' }] }, { speaker: 'system', note: 'from a recall practice' }).catch(() => {});
+  }
   const text = recalled
     ? `Recall practice: they remembered ${c.name} ${s.level ? `with ${s.level} nudge${s.level === 1 ? '' : 's'}` : 'on their own'}. Well done.`
     : `Recall practice: they were trying to remember ${c.name}; ${s.level} nudge${s.level === 1 ? '' : 's'} given, ${how}. A gentle chat about ${c.name} may help.`;
@@ -100,9 +135,10 @@ export async function nudgeNow(id, { asked = false } = {}) {
   if (!s) return { ok: false, error: 'no_session' };
   const c = await contactOf(s);
   if (!c) return { ok: false, error: 'no_session' };
+  const wait = waitFor(set, await personExtra(id, c.id));
   if (!asked) {
     const base = Math.max(...[s.started_at, s.touched_at, s.last_nudge_at].filter(Boolean).map((d) => new Date(d).getTime()));
-    const left = Math.ceil((base + set.wait_seconds * 1000 - Date.now()) / 1000);
+    const left = Math.ceil((base + wait * 1000 - Date.now()) / 1000);
     if (left > 0) return { ok: false, error: 'too_soon', remaining: left };
   }
   if (s.level === 0) { // the first nudge of a session counts against the day's limit
@@ -112,9 +148,10 @@ export async function nudgeNow(id, { asked = false } = {}) {
   const level = s.level + 1;
   const last = level >= set.max_levels;
   await q('UPDATE recall_sessions SET level=$2, last_nudge_at=now(), touched_at=now() WHERE id=$1', [s.id, level]);
-  const reply = nudgeText(level, c);
+  const moment = level === 2 ? await recentMoment(id, c) : null; // a recent shared moment from the diary or memories, when there is one
+  const reply = nudgeText(level, c, moment);
   if (last) await finish({ ...s, level }, false, level === 4 ? 'the name was given' : 'all the allowed nudges were used');
-  return { ok: true, level, done: last, reply, wait_seconds: set.wait_seconds };
+  return { ok: true, level, done: last, reply, wait_seconds: wait, moment: moment ? moment.source : null };
 }
 
 // Someone the patient knows has come into view (the camera, standing in for the glasses). Memora says nothing: it lets the patient try to
@@ -128,12 +165,13 @@ export async function startRecallFor(id, contactId) {
   const all = (await q('SELECT id, name, relationship FROM contacts WHERE patient_id=$1', [id])).rows;
   if (parseRelation(c.relationship || '', all, c.id).passed) return { started: false, reason: 'passed', contact: c };
   const open = await openSession(id);
-  if (open && open.target_contact_id === c.id) return { started: false, reason: 'already', contact: c, wait_seconds: set.wait_seconds };
+  const extra = await personExtra(id, c.id); const wait = waitFor(set, extra);
+  if (open && open.target_contact_id === c.id) return { started: false, reason: 'already', contact: c, wait_seconds: wait };
   if (open) await finish(open, false, 'someone else came into view');
   const recent = (await q("SELECT 1 FROM recall_sessions WHERE patient_id=$1 AND target_contact_id=$2 AND ended_at > now() - interval '10 minutes' LIMIT 1", [id, c.id])).rows[0];
   if (recent) return { started: false, reason: 'recent', contact: c };
   await q('INSERT INTO recall_sessions (patient_id, target_contact_id) VALUES ($1,$2)', [id, c.id]);
-  return { started: true, contact: c, wait_seconds: set.wait_seconds };
+  return { started: true, contact: c, wait_seconds: wait, base_seconds: set.wait_seconds, extra };
 }
 
 // One spoken turn, seen through recall practice. Returns null when it has nothing to do with recall.
@@ -146,13 +184,15 @@ export async function recallTurn(id, heard) {
     if (c && new RegExp(`\\b(${[c.name, firstName(c.name)].map(esc).join('|')})\\b`, 'i').test(heard)) {
       await finish(s, true); return { kind: 'recalled', reply: `Yes, that is ${c.name}. Well done, you remembered.`, recall: { active: false }, trace: [`They said the name themselves (${c.name}): practice ended with praise${s.level ? ' after ' + s.level + ' nudge' + (s.level === 1 ? '' : 's') : ', with no nudge needed'}`, 'A note was written for the caregiver'] };
     }
-    if (isHelpRequest(heard)) { const n = await nudgeNow(id, { asked: true }); if (n.ok) return { kind: 'nudge', reply: n.reply, recall: { active: !n.done, wait_seconds: set.wait_seconds }, trace: [`They asked for help, so no waiting: nudge level ${n.level ?? '-'} of ${set.max_levels}`] }; }
+    const myWait = waitFor(set, c ? await personExtra(id, c.id) : 0);
+    if (isHelpRequest(heard)) { const n = await nudgeNow(id, { asked: true }); if (n.ok) return { kind: 'nudge', reply: n.reply, recall: { active: !n.done, wait_seconds: myWait }, trace: [`They asked for help, so no waiting: nudge level ${n.level ?? '-'} of ${set.max_levels}`] }; }
     await q('UPDATE recall_sessions SET touched_at=now() WHERE id=$1', [s.id]);
-    return { kind: 'recall', reply: 'Take your time. You are doing well.', recall: { active: true, wait_seconds: set.wait_seconds }, trace: [`Still trying: waiting, nothing given away (nudge only after ${set.wait_seconds}s of quiet)`] };
+    return { kind: 'recall', reply: 'Take your time. You are doing well.', recall: { active: true, wait_seconds: myWait }, trace: [`Still trying: waiting, nothing given away (nudge only after ${myWait}s of quiet)`] };
   }
   if (!isRecallAttempt(heard)) return null;
   const target = await findTarget(id, heard);
   if (!target) return { kind: 'recall', reply: 'Take your time. Tell me what you remember about them.', recall: { active: false }, trace: ['Trying to remember someone, but no one in the family matches the description: encouraging only'] }; // no one to look for, so nothing to nudge toward
   await q('INSERT INTO recall_sessions (patient_id, target_contact_id) VALUES ($1,$2)', [id, target.id]);
-  return { kind: 'recall', reply: 'Take your time. There is no hurry. I think you will get it.', recall: { active: true, wait_seconds: set.wait_seconds }, trace: [`Trying to remember someone: matched ${target.name} from the description (the patient is not told)`, `Encouraging and waiting: no nudge before ${set.wait_seconds}s, then up to ${set.max_levels} gentle levels`] };
+  const tWait = waitFor(set, await personExtra(id, target.id));
+  return { kind: 'recall', reply: 'Take your time. There is no hurry. I think you will get it.', recall: { active: true, wait_seconds: tWait }, trace: [`Trying to remember someone: matched ${target.name} from the description (the patient is not told)`, `Encouraging and waiting: no nudge before ${tWait}s, then up to ${set.max_levels} gentle levels`] };
 }

@@ -29,10 +29,18 @@ async function realSpeak(text, o = {}) {
   return Buffer.from(await res.arrayBuffer());
 }
 
-let impl = { transcribe: realTranscribe, speak: realSpeak };
+// A single-use token so the phone can open a live transcription connection to ElevenLabs without the key ever leaving the server. It works once and expires.
+async function realLiveToken() {
+  const res = await fetch(`${BASE}/single-use-token/realtime_scribe`, { method: 'POST', headers: { 'xi-api-key': key() }, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`VOICE_TOKEN ${res.status}`);
+  return String((await res.json()).token || '');
+}
+
+let impl = { transcribe: realTranscribe, speak: realSpeak, liveToken: realLiveToken };
 export const transcribe = (buf, mime) => impl.transcribe(buf, mime);
 export const speak = (text, opts) => impl.speak(text, opts);
-export const _setVoiceForTests = (fake) => { impl = fake || { transcribe: realTranscribe, speak: realSpeak }; };
+export const liveToken = () => (impl.liveToken || realLiveToken)();
+export const _setVoiceForTests = (fake) => { impl = fake || { transcribe: realTranscribe, speak: realSpeak, liveToken: realLiveToken }; };
 
 // The voices the library offers right now (premade and the account's own), for choosing one. Cached for ten minutes.
 let libCache = { at: 0, voices: null };

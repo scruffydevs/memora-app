@@ -9,14 +9,24 @@ import Candidates from './Candidates.jsx';
 function NewPeople({ pid, canAddPeople }) {
   const [list, setList] = useState([]);
   const [msg, setMsg] = useState(null);
-  const load = useCallback(async () => { try { setList((await api.get(`/api/patients/${pid}/acquaintances`)).people.filter((p) => p.status === 'noticed' && !p.contact_id)); } catch { setList([]); } }, [pid]);
+  const [unknown, setUnknown] = useState(0);
+  const load = useCallback(async () => {
+    try { setList((await api.get(`/api/patients/${pid}/acquaintances`)).people.filter((p) => p.status === 'noticed' && !p.contact_id)); } catch { setList([]); }
+    try { setUnknown((await api.get(`/api/patients/${pid}/vision/unknown`)).seen_today); } catch { setUnknown(0); }
+  }, [pid]);
   useEffect(() => { load(); }, [load]);
   const act = async (p, verb) => {
     setMsg(null);
     try { await api.post(`/api/acquaintances/${p.id}/${verb}`); if (verb === 'promote') setMsg({ tone: 'sage', t: `${p.name} was added to People.` }); await load(); } catch (e) { setMsg({ tone: 'terra', t: e.message }); }
   };
-  if (!list.length) return null;
+  const stranger = unknown >= 3 && (
+    <Card className="p-5 border-gold/50"><p className="font-display text-xl font-bold">Someone new in view</p>
+      <p className="text-sm">The camera saw a face today, {unknown} times, that matches no one in People. If you know who it is, add them in People with their photo and their agreement, and Memora can recognise them next time. Nothing was saved from the camera.</p></Card>
+  );
+  if (!list.length) return stranger || null;
   return (
+    <>
+    {stranger}
     <Card className="p-5 border-gold/50">
       <p className="font-display text-xl font-bold">New people noticed ({list.length})</p>
       <p className="text-sm text-muted mb-3">Memora noticed these names in what the patient said or wrote. Keep each one as a person, or say it is not a person.</p>
@@ -37,6 +47,7 @@ function NewPeople({ pid, canAddPeople }) {
         ))}
       </ul>
     </Card>
+    </>
   );
 }
 

@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api } from '../api.js';
+import { api, photoUrl } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
-import { createTracker, cropFace, detectFaces, getStatus, loadDetector } from '../vision/faces.js';
+import { createTracker, cropFaceCanvas, detectFaces, getStatus, loadDetector } from '../vision/faces.js';
+import { fingerprint, learn, whoIs } from '../vision/recognise.js';
 
 // The live camera view: stands in for the smart glasses until they are connected. The phone camera looks; a small detector on the phone
 // marks every face it sees. When a new face has stayed in view for a moment, a small crop of just that face is sent for recognition. If it
@@ -21,21 +22,42 @@ export default function LiveView({ pid, demo = false, onSeen }) {
   const video = useRef(null); const overlay = useRef(null); const stream = useRef(null); const raf = useRef(0);
   const tracker = useRef(createTracker()); const busy = useRef(false); const labels = useRef(new Map());
   const s = status.data;
-  const canRecognise = Boolean(s?.ai_available && s?.enrolled > 0);
+  const people = useRef(new Map()); // contact id -> face fingerprints, learned on this phone from stored photos and never saved
+  const [learning, setLearning] = useState(null);
+  const canRecognise = Boolean(s?.enrolled > 0);
 
   useEffect(() => () => stop(), []); // eslint-disable-line react-hooks/exhaustive-deps
   function stop() { cancelAnimationFrame(raf.current); stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; tracker.current.reset(); labels.current.clear(); setOn(false); setFaces(0); }
 
-  // Ask who a steady new face is. One at a time, and never the whole room: just the face.
+  // Who is this steady face? The phone turns a close crop into a fingerprint and compares it with the people it has learned. Nothing leaves the phone
+  // but the answer: a person's number, and only when it is a clear match. A doubtful match is "not recognised".
   async function ask(track) {
     busy.current = true; tracker.current.mark(track.id, { sent: performance.now(), label: 'Recognising' });
     try {
-      const out = await api.post(`/api/patients/${pid}/vision/seen`, { frame: cropFace(video.current, track.box) });
+      if (!people.current.size) { labels.current.set(track.id, 'Face seen'); return; }
+      const print = await fingerprint(cropFaceCanvas(video.current, track.box, 0.45, 224));
+      const hit = print ? whoIs(print, people.current) : null;
+      if (!hit) { // look again in a few seconds; a face nobody matches after two looks is only counted (never saved), so a caregiver can be asked who it is
+        const attempts = (track.attempts || 0) + 1; labels.current.set(track.id, 'Not recognised');
+        tracker.current.mark(track.id, { sent: performance.now() - RESEND_MS + 6000, attempts });
+        if (attempts === 2) api.post(`/api/patients/${pid}/vision/unknown`).catch(() => {});
+        return;
+      }
+      const out = await api.post(`/api/patients/${pid}/vision/seen`, { contact_id: hit.id });
       onSeen?.(out);
-      labels.current.set(track.id, out.recognised ? (out.person || 'Someone you know') : 'Not recognised');
-    } catch (e) {
-      labels.current.set(track.id, e.message.includes('no_reference') || e.message.includes('vision_not_available') ? 'Face seen' : 'Not recognised');
-    } finally { busy.current = false; }
+      labels.current.set(track.id, out.person || 'Someone you know');
+    } catch { labels.current.set(track.id, 'Not recognised'); } finally { busy.current = false; }
+  }
+
+  // Learn the patient's people from their stored photos (only those who agreed). Kept in memory for this session.
+  async function enrol() {
+    try {
+      const list = await api.get(`/api/patients/${pid}/vision/enrol`);
+      if (!list.length) return;
+      const photos = []; for (const x of list) photos.push({ contact_id: x.contact_id, url: await photoUrl(x.photo_id) });
+      people.current = await learn(photos, (p) => setLearning(`${p.learned} of ${p.of}`));
+      setLearning(people.current.size ? `${people.current.size} ${people.current.size === 1 ? 'person' : 'people'}` : 'no usable photos');
+    } catch (e) { setLearning(`could not learn faces: ${e.message}`); }
   }
 
   function frame() {
@@ -73,6 +95,7 @@ export default function LiveView({ pid, demo = false, onSeen }) {
       video.current.srcObject = stream.current; try { await video.current.play(); } catch { /* the user can tap the video */ }
       try { await loadDetector(); } catch { setErr('The face marker could not start on this phone. The camera still works.'); }
       raf.current = requestAnimationFrame(frame);
+      void enrol(); // learn the faces while the boxes already work
     });
   }
 
@@ -98,10 +121,10 @@ export default function LiveView({ pid, demo = false, onSeen }) {
           <canvas ref={overlay} className="absolute inset-0 h-full w-full pointer-events-none" aria-hidden="true" />
         </div>
       )}
-      {on && diag && <p className="text-xs text-muted tabular-nums">Face marker: {diag.state}{diag.progress ? ` · downloading ${diag.progress}` : ''}{diag.engine ? ` (${diag.engine})` : ''} · {diag.looks} looks · last saw {diag.last} · {diag.ms} ms{diag.error ? ` · ${diag.error}` : ''}</p>}
+      {on && diag && <p className="text-xs text-muted tabular-nums">Face marker: {diag.state}{diag.progress ? ` · downloading ${diag.progress}` : ''}{diag.engine ? ` (${diag.engine})` : ''} · {diag.looks} looks · last saw {diag.last} · {diag.ms} ms{diag.error ? ` · ${diag.error}` : ''}{learning ? ` · learned faces: ${learning}` : ''}</p>}
       {err && <Notice tone="terra">{err}</Notice>}
       <div className="flex flex-wrap gap-2">{on ? <Btn kind="ghost" onClick={stop}>Stop looking</Btn> : <Btn onClick={start}>Look around</Btn>}</div>
-      {!canRecognise && <p className="text-sm text-muted">{demo ? 'Faces are marked on the phone. Recognising who they are needs the AI service and photos of people who agreed; until then use the buttons below to pretend.' : 'Faces are marked on this phone. Recognising people is not set up yet.'}</p>}
+      {!canRecognise && <p className="text-sm text-muted">{demo ? 'Faces are marked on the phone. Recognising who they are needs a stored photo of each person who agreed (People tab); until then use the buttons below to pretend.' : 'Faces are marked on this phone. Recognising people needs photos of the people who agreed.'}</p>}
       {demo && (
         <div>
           <p className="text-sm text-muted mb-2">Pretend someone walks in:</p>
@@ -110,7 +133,7 @@ export default function LiveView({ pid, demo = false, onSeen }) {
           </div>
         </div>
       )}
-      <p className="text-xs text-muted">Prototype: a camera and an AI model, not a safety system. Pictures are never kept.</p>
+      <p className="text-xs text-muted">Prototype: a small model on the phone, not a safety system. Faces are matched on the phone and no picture is ever kept or sent.</p>
     </Card>
   );
 }

@@ -54,6 +54,7 @@ const guardResource = (table) => async (req, res, next) => {
 
 // The safe-zone setup screen loads Google Maps in the browser, so those addresses are allowed, but only when a map key is configured.
 const MAPS = Boolean(process.env.GOOGLE_MAPS_API_KEY);
+const LIVE_VOICE = Boolean(process.env.ELEVENLABS_API_KEY); // the phone opens its live transcription connection straight to ElevenLabs
 const CSP = [
   "default-src 'self'",
   `img-src 'self' blob: data:${MAPS ? ' https://maps.gstatic.com https://maps.googleapis.com https://*.googleusercontent.com https://*.ggpht.com' : ''}`,
@@ -62,7 +63,7 @@ const CSP = [
   `script-src 'self' 'wasm-unsafe-eval'${MAPS ? ' https://maps.googleapis.com' : ''}`,
   `style-src 'self' 'unsafe-inline'${MAPS ? ' https://fonts.googleapis.com' : ''}`,
   `font-src 'self'${MAPS ? ' https://fonts.gstatic.com' : ''}`,
-  `connect-src 'self'${MAPS ? ' https://maps.googleapis.com https://places.googleapis.com' : ''}`,
+  `connect-src 'self'${MAPS ? ' https://maps.googleapis.com https://places.googleapis.com' : ''}${LIVE_VOICE ? ' wss://api.elevenlabs.io' : ''}`,
   "frame-ancestors 'none'",
 ].join('; ');
 

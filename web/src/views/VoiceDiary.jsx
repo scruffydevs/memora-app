@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
 import VoiceSettings from './VoiceSettings.jsx';
 import LiveView from './LiveView.jsx';
+import { startLiveTranscript } from '../voice/live.js';
 
 // The patient's Voice Diary: one big button. Tap, speak, and Memora answers out loud from what it knows, or writes down
 // what you said. Recording stops by itself when you stop talking. Nothing else on the screen needs touching.
@@ -39,6 +40,8 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
   const [now, setNow] = useState(Date.now());
   const [typed, setTyped] = useState('');
   const [tuning, setTuning] = useState(false); // the patient choosing a voice and pace
+  const [live, setLive] = useState(''); // their words as they speak, from the live transcript
+  const liveConn = useRef(null); const liveWords = useRef({ committed: [], partial: '' });
   const rec = useRef(null); const stream = useRef(null); const timers = useRef([]); const audioEl = useRef(null); const ctx = useRef(null);
   const nudgeTimer = useRef(null); const busyRef = useRef(false);
   useEffect(() => () => { cleanup(); clearTimeout(nudgeTimer.current); audioEl.current?.pause(); window.speechSynthesis?.cancel(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -77,7 +80,25 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
     timers.current.forEach((t) => clearTimeout(t) || clearInterval(t)); timers.current = [];
     stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null;
     ctx.current?.close().catch(() => {}); ctx.current = null;
+    liveConn.current?.stop(); liveConn.current = null;
   }
+
+  // Open the live transcript beside the recording. If it cannot start, the recorded clip is used exactly as before.
+  async function openLive() {
+    liveWords.current = { committed: [], partial: '' }; setLive('');
+    if (!status.data?.available) return;
+    try {
+      const { token } = await api.post(`/api/patients/${pid}/voice/live-token`);
+      if (!token || !stream.current) return;
+      const show = () => setLive([...liveWords.current.committed, liveWords.current.partial].filter(Boolean).join(' '));
+      liveConn.current = await startLiveTranscript(stream.current, token, {
+        onPartial: (t) => { liveWords.current.partial = t; show(); },
+        onCommitted: (t) => { liveWords.current.committed.push(t); liveWords.current.partial = ''; show(); },
+        onError: () => {},
+      });
+    } catch { /* the recorded clip is used instead */ }
+  }
+  const liveText = () => [...liveWords.current.committed, liveWords.current.partial].filter(Boolean).join(' ').trim();
 
   async function start() {
     setErr(''); setReplay(null); clearTimeout(nudgeTimer.current); setDeadline(null); // they are talking again: no nudge while they try
@@ -91,8 +112,8 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
     const chunks = [];
     const r = new MediaRecorder(stream.current, mime ? { mimeType: mime } : undefined);
     r.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    r.onstop = () => { const blob = new Blob(chunks, { type: r.mimeType || mime || 'audio/webm' }); cleanup(); send(blob); };
-    r.start(); rec.current = r; setPhase('listening');
+    r.onstop = () => { const blob = new Blob(chunks, { type: r.mimeType || mime || 'audio/webm' }); const words = liveText(); cleanup(); if (words.length > 1) sendLive(words); else send(blob); };
+    r.start(); rec.current = r; setPhase('listening'); void openLive();
 
     // stop on its own: a pause after speaking, or the longest a turn can be
     try {
@@ -109,7 +130,18 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
     timers.current.push(setTimeout(stop, MAX_MS));
   }
 
-  function stop() { if (rec.current && rec.current.state !== 'inactive') { setPhase('thinking'); rec.current.stop(); } }
+  function stop() {
+    if (rec.current && rec.current.state !== 'inactive') {
+      setPhase('thinking'); const live = Boolean(liveConn.current); liveConn.current?.finish(); // let the live transcript finish the last phrase first
+      setTimeout(() => { if (rec.current?.state !== 'inactive') rec.current.stop(); }, live ? 700 : 0);
+    }
+  }
+
+  // The words came live while they spoke: send them as text, so there is no second wait for the clip to be transcribed.
+  async function sendLive(text) {
+    setPhase('thinking');
+    try { await handle(await api.post(`/api/patients/${pid}/voice/turn`, { text, live: true })); } catch (e) { setPhase('idle'); setErr(e.message); }
+  }
 
   async function handle(out) {
     setHeard(out.heard); setReply(out.reply); note(out.trace);
@@ -173,6 +205,7 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
         <Mic size={84} />
       </button>
       <p className="text-xl font-semibold text-center" role="status" aria-live="polite">{PHASE[phase]}</p>
+      {phase === 'listening' && live && <p className="text-2xl leading-snug text-center font-display">“{live}”</p>}
       {err && <Notice tone="terra">{err}</Notice>}
       {(heard || reply) && (
         <Card className="w-full p-6 space-y-3">

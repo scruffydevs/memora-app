@@ -7,7 +7,7 @@ import { PRESETS, MODELS, getVoiceSettings, saveVoiceSettings, resetVoiceSetting
 import { record } from '../activity.js';
 import { engine } from '../memory/engine.js';
 import { answerQuestion } from '../ask.js';
-import { voiceEnabled, transcribe, speak, isQuestion, speakable, libraryVoices } from '../voice.js';
+import { voiceEnabled, transcribe, speak, isQuestion, speakable, libraryVoices, liveToken } from '../voice.js';
 import { ensureKnowledge } from '../knowledge.js';
 import { whereIs } from '../reminders.js';
 import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../supportive.js';
@@ -24,12 +24,12 @@ const consented = async (id) => {
 };
 
 // Say a reply aloud and keep a receipt of what left the vault. If the speech service fails, the words still come back to be read.
-async function say(id, reply, audioBytes) {
+async function say(id, reply, audioBytes, live = false) {
   let audio = null;
   try { audio = `data:audio/mpeg;base64,${(await speak(reply, speakOptions(await getVoiceSettings(id)))).toString('base64')}`; } catch { /* the words still come back */ }
   await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
     [id, 'Voice diary turn', 0, 'elevenlabs (synthetic or volunteer data only)',
-      `${audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
+      `${live ? 'Audio streamed live from the phone to be transcribed' : audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
   return audio;
 }
 
@@ -100,10 +100,19 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
     trace.push('Something to remember: written in the diary as their own words; a caregiver confirms what is learned from it');
   }
 
-  const audio = textOnly ? null : await say(id, reply, audioBytes);
+  const audio = textOnly ? null : await say(id, reply, audioBytes, req.body?.live === true);
   record('voice', id, kind === 'recall' || kind === 'nudge' || kind === 'recalled' ? 'Recall practice: a spoken turn' : kind === 'comfort' ? 'A spoken turn was answered with comfort; the caregiver was told' : kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
   void ensureKnowledge(id).catch(() => {}); // what was just said may have changed what Memora knows
   res.json({ heard, kind, reply, audio, cited, recall, ...(req.user.role === 'admin' ? { trace } : {}) });
+}));
+
+// Live words: a single-use token for the phone to open its own live transcription connection, so the patient's words appear as they speak.
+// The phone falls back to the recorded clip if this is not available.
+r.post('/patients/:id/voice/live-token', requireTeamOrPatient, rateLimit((req) => `livetoken|${req.user.id}`, { max: 20, windowMs: 60 * 1000 }), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!voiceEnabled()) return res.status(503).json({ error: 'voice_not_available' });
+  if (!(await consented(id))) return res.status(403).json({ error: 'voice_consent_required' });
+  try { res.json({ token: await liveToken() }); } catch { res.status(422).json({ error: 'live_unavailable' }); }
 }));
 
 // A nudge the phone asks for once the waiting time has passed with no answer. The server holds the clock and the rules,
@@ -117,7 +126,7 @@ r.post('/patients/:id/voice/nudge', requireTeamOrPatient, rateLimit((req) => `nu
   if (!n.ok) return res.status(n.error === 'too_soon' ? 409 : 404).json({ error: n.error, remaining: n.remaining ?? null });
   const audio = textOnly ? null : await say(id, n.reply, 0);
   record('voice', id, 'Recall practice: a gentle nudge was given after the waiting time');
-  res.json({ kind: 'nudge', reply: n.reply, audio, recall: { active: !n.done, wait_seconds: n.wait_seconds ?? null }, ...(req.user.role === 'admin' ? { trace: [`The waiting time passed with no answer: nudge level ${n.level ?? '-'} given${n.done ? ' (the last allowed)' : ''}`] } : {}) });
+  res.json({ kind: 'nudge', reply: n.reply, audio, recall: { active: !n.done, wait_seconds: n.wait_seconds ?? null }, ...(req.user.role === 'admin' ? { trace: [`The waiting time passed with no answer: nudge level ${n.level ?? '-'} given${n.done ? ' (the last allowed)' : ''}`, ...(n.moment ? [`Level 2 quotes a recent moment from a ${n.moment.kind} (#${n.moment.id}), with the name taken out`] : [])] } : {}) });
 }));
 
 // How the voice sounds. The team and a connected caregiver can change all of it; the patient only the voice (from the short list) and the pace.

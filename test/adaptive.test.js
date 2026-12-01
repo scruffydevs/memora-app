@@ -859,3 +859,89 @@ test('the Remind tab: belongings, things to remember and to do are sorted from w
   assert.ok(!(await alice('GET', url('/reminders'))).json.todo.some((x) => x.id === t3.todo[0].id));
   assert.equal((await bob('POST', `/api/reminders/${t3.remember[0].id}/dismiss`)).status, 403);
 });
+
+test('recognition on the phone: the server lists who can be recognised (agreed, has a photo, not passed away) and accepts only a person from that list', async () => {
+  const { encrypt } = await import('../src/crypto.js');
+  process.env.PHOTO_ENC_KEY = 'ab'.repeat(32);
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true } });
+  const mk = async (name, rel, consent, photo) => {
+    const c = (await q("INSERT INTO contacts (patient_id, name, relationship, circle, consent_noted) VALUES ($1,$2,$3,'other',$4) RETURNING id", [P.id, name, rel, consent])).rows[0];
+    if (photo) { const e = encrypt(Buffer.from('jpeg')); await q("INSERT INTO photos (patient_id, contact_id, label, mime, iv, data) VALUES ($1,$2,'x','image/jpeg',$3,$4)", [P.id, c.id, e.iv, e.data]); }
+    return c.id;
+  };
+  const ok = await mk('Face Ok', 'Neighbour', true, true);
+  const noConsent = await mk('Face NoConsent', 'Neighbour', false, true);
+  const noPhoto = await mk('Face NoPhoto', 'Neighbour', true, false);
+  const gone = await mk('Face Gone', 'Friend, late', true, true);
+
+  const list = (await admin('GET', url('/vision/enrol'))).json;
+  const ids = list.map((x) => x.contact_id);
+  assert.ok(ids.includes(ok)); assert.ok(!ids.includes(noConsent) && !ids.includes(noPhoto) && !ids.includes(gone));
+  assert.ok(list.find((x) => x.contact_id === ok).photo_id, 'the photo is fetched from the encrypted store, not sent here');
+
+  await q('DELETE FROM recall_sessions WHERE patient_id=$1', [P.id]);
+  const seen = (body) => admin('POST', url('/vision/seen'), body);
+  const hit = await seen({ contact_id: ok }); assert.equal(hit.status, 200); assert.equal(hit.json.recognised, true); assert.equal(hit.json.recall.started, true);
+  assert.equal((await seen({ contact_id: noConsent })).json.error, 'not_recognisable', 'no agreement, no recognition');
+  assert.equal((await seen({ contact_id: gone })).json.error, 'not_recognisable');
+  assert.equal((await seen({ contact_id: 999999 })).json.error, 'not_recognisable');
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': false } });
+  assert.equal((await admin('GET', url('/vision/enrol'))).status, 403);
+  assert.equal((await seen({ contact_id: ok })).status, 403);
+  assert.equal((await bob('GET', url('/vision/enrol'))).status, 403);
+});
+
+test('recall nudges use a recent shared moment, adapt the wait per person, leave a candidate memory for a caregiver, and unknown faces are only counted', async () => {
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true, 'consent.voice': true } });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  const { _setVoiceForTests } = await import('../src/voice.js'); _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3') });
+  const pal = (await q("INSERT INTO contacts (patient_id, name, relationship, mention, circle, consent_noted) VALUES ($1,'Momentia Pal','Neighbour','Plays chess in the park','other', TRUE) RETURNING id", [P.id])).rows[0];
+  await newEntry('Momentia Pal said she fell in the garden and was upset.');   // older and upsetting: never quoted
+  await newEntry('Momentia Pal visited on Friday and they had tea together.');
+  await admin('PUT', url('/recall-settings'), { enabled: true, wait_seconds: 10, max_levels: 3 });
+  await q('DELETE FROM recall_sessions WHERE patient_id=$1', [P.id]); await q('DELETE FROM recall_person_wait WHERE patient_id=$1', [P.id]);
+  const age = () => q("UPDATE recall_sessions SET started_at=now() - interval '60 seconds', touched_at=now() - interval '60 seconds', last_nudge_at=CASE WHEN last_nudge_at IS NULL THEN NULL ELSE now() - interval '60 seconds' END WHERE patient_id=$1 AND ended_at IS NULL", [P.id]);
+  const seen = (b) => admin('POST', url('/vision/seen'), b);
+
+  const s1 = (await seen({ simulate_contact_id: pal.id })).json; assert.equal(s1.recall.wait_seconds, 10);
+  await age(); assert.equal((await admin('POST', url('/voice/nudge'))).json.kind, 'nudge');   // level 1
+  await age(); const n2 = (await admin('POST', url('/voice/nudge'))).json;                    // level 2
+  assert.match(n2.reply, /Recently, this person visited on Friday/); assert.ok(!/Momentia|fell|upset/.test(n2.reply), 'no name, nothing upsetting');
+  assert.ok(n2.trace.some((t) => /recent moment from a diary line/.test(t)));
+
+  // she places the person after two nudges: a candidate memory waits for a caregiver, and the wait does not change (two nudges is neither quick nor a struggle)
+  const praise = (await admin('POST', url('/voice/turn'), { text: 'It is Momentia!' })).json; assert.equal(praise.kind, 'recalled');
+  const cand = (await engine.candidates(P.id)).find((c) => /Placed Momentia Pal after 2 gentle nudges/.test(c.text));
+  assert.ok(cand, 'a candidate memory'); assert.equal(cand.speaker, 'system');
+  const forget = () => q("UPDATE recall_sessions SET ended_at = COALESCE(ended_at, now()) - interval '20 minutes' WHERE patient_id=$1", [P.id]);
+  await forget();
+  assert.equal((await seen({ simulate_contact_id: pal.id })).json.recall.wait_seconds, 10);
+  // placed on their own, no nudge: next time they are given a little longer
+  await admin('POST', url('/voice/turn'), { text: 'Oh, Momentia is here' }); await forget();
+  const quick = (await seen({ simulate_contact_id: pal.id })).json; assert.equal(quick.recall.wait_seconds, 12, 'quick recall lengthens the wait by 2 seconds');
+  assert.ok(quick.trace.some((t) => t.includes('adapted +2s for this person')));
+  // all the nudges used and still not placed: a little less
+  for (let i = 0; i < 3; i++) { await age(); assert.equal((await admin('POST', url('/voice/nudge'))).json.kind, 'nudge'); }
+  await forget();
+  const hard = (await seen({ simulate_contact_id: pal.id })).json; assert.equal(hard.recall.wait_seconds, 10, 'a struggle shortens it again');
+
+  // faces nobody recognises are only counted
+  for (let i = 0; i < 3; i++) assert.equal((await admin('POST', url('/vision/unknown'))).status, 200);
+  assert.equal((await admin('GET', url('/vision/unknown'))).json.seen_today, 3);
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});
+
+test('live transcript: a single-use token is given only with the key and the patient agreeing, and a failure is said gently', async () => {
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  let fail = false;
+  _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3'), liveToken: async () => { if (fail) throw new Error('down'); return 'tok-123'; } });
+  const tok = () => admin('POST', url('/voice/live-token'));
+  delete process.env.ELEVENLABS_API_KEY;
+  assert.equal((await tok()).status, 503);
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  const ok = await tok();
+  assert.equal(ok.status, 200); assert.equal(ok.json.token, 'tok-123');
+  fail = true;
+  assert.equal((await tok()).status, 422);
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});

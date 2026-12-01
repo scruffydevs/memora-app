@@ -46,7 +46,7 @@ export async function learn(photos, onProgress) {
   const people = new Map(); status.of = photos.length; status.learned = 0;
   for (const p of photos) {
     try {
-      const img = new Image(); img.src = p.url; await img.decode();
+      const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('photo could not be read')); i.src = p.url; });
       const f = await fingerprint(img);
       if (f) people.set(p.contact_id, [...(people.get(p.contact_id) || []), f]);
     } catch { /* a photo that cannot be read is skipped */ }
