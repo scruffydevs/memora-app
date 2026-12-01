@@ -36,6 +36,11 @@ function PatientRow({ p, reload }) {
           <p className="text-sm text-muted font-mono">{p.patient_code}</p>
         </div>
         <Btn onClick={() => navigate(`/admin/patients/${p.id}`)}>Open patient file</Btn>
+        <button type="button" className="text-sm font-semibold text-terra hover:underline" onClick={async () => {
+          const typed = window.prompt(`Delete ${p.name} and everything held about them? This cannot be undone.\n\nType their code (${p.patient_code}) to confirm.`);
+          if (typed == null) return;
+          try { await api.post(`/api/admin/patients/${p.id}/delete`, { confirm: typed.trim() }); reload(); } catch (e) { setErr(e.message === 'confirm_code_required' ? 'That is not their code, so nothing was deleted.' : e.message); }
+        }}>Delete</button>
       </div>
       <div className="mt-3">
         <p className="label">Connected caregivers</p>

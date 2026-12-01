@@ -33,6 +33,18 @@ r.post('/patients', wrap(async (req, res) => {
   res.status(201).json(p);
 }));
 
+// Delete a patient and everything held about them (file, people, photos, diary, logs, memories, sign-in). Permanent.
+// The request must repeat the patient code, so it cannot happen by a stray click or a wrong id.
+r.post('/patients/:id/delete', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const p = (await q('SELECT id, patient_code FROM patients WHERE id=$1', [id])).rows[0];
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  if (req.body?.confirm !== p.patient_code) return res.status(400).json({ error: 'confirm_code_required' });
+  await q('DELETE FROM patients WHERE id=$1', [id]); // every table about them is removed with it
+  await audit(req.user.id, 'patient_deleted', null, p.patient_code);
+  res.status(204).end();
+}));
+
 // One-time connection code. Shown once, stored only as a hash, valid for 7 days.
 r.post('/patients/:id/codes', wrap(async (req, res) => {
   const id = Number(req.params.id);

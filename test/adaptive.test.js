@@ -388,3 +388,14 @@ test('onboarding close family and carers become people with a circle and a desig
   const left = (await q('SELECT name FROM contacts WHERE patient_id=$1', [P.id])).rows.map((x) => x.name);
   assert.ok(left.includes('Ishaan') && left.includes('Meera') && !left.includes('Joseph') && !left.includes('Nandini'));
 });
+
+test('deleting a patient needs their code, removes everything about them, and leaves other patients alone', async () => {
+  const v = (await admin('POST', '/api/admin/patients', { name: 'To Delete' })).json;
+  await q("INSERT INTO contacts (patient_id, name) VALUES ($1,'Someone')", [v.id]);
+  await newEntry('A note that will go.', 1, v.id);
+  assert.equal((await admin('POST', `/api/admin/patients/${v.id}/delete`, { confirm: 'MP-WRONG' })).status, 400);
+  assert.equal((await alice('POST', `/api/admin/patients/${v.id}/delete`, { confirm: v.patient_code })).status, 403);
+  assert.equal((await admin('POST', `/api/admin/patients/${v.id}/delete`, { confirm: v.patient_code })).status, 204);
+  for (const t of ['contacts', 'entries', 'patient_profiles']) assert.equal((await q(`SELECT COUNT(*)::int AS n FROM ${t} WHERE patient_id=$1`, [v.id])).rows[0].n, 0, t);
+  assert.equal((await admin('GET', url('/family-web'))).status, 200, 'another patient is untouched');
+});
