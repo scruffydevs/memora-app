@@ -1,4 +1,4 @@
-# memora-app
+# memora-app is gay
 
 Memora: an adaptive memory layer for early-stage Alzheimer's. This repo is the working app: API, caregiver web app and database schema.
 
