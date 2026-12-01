@@ -7,6 +7,9 @@ import { openRouterEnabled } from '../llm.js';
 import { encryptionReady, encrypt, decrypt } from '../crypto.js';
 import { enrolled, whoIsInView } from '../vision.js';
 import { startRecallFor } from '../recall.js';
+import { voiceEnabled } from '../voice.js';
+import { engine } from '../memory/engine.js';
+import { syncAcquaintances } from '../acquaintances.js';
 
 const r = Router(); // a patient reaches only their own record (guardPatient on /patients/:id)
 const FRAME = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
@@ -14,12 +17,14 @@ const FRAME = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/;
 // The camera view needs its own agreement, switched on by the team in onboarding: pictures of the room are sent to an AI model.
 const consented = async (id) => (await q('SELECT answers FROM patient_intake WHERE patient_id=$1', [id])).rows[0]?.answers?.['consent.camera'] === true;
 
+const voiceConsented = async (id) => (await q('SELECT answers FROM patient_intake WHERE patient_id=$1', [id])).rows[0]?.answers?.['consent.voice'] === true;
+
 r.get('/patients/:id/vision/status', requireTeamOrPatient, wrap(async (req, res) => {
   const id = Number(req.params.id);
   if (!(await q('SELECT 1 FROM patients WHERE id=$1', [id])).rows.length) return res.status(404).json({ error: 'not_found' });
   const team = req.user.role === 'admin';
   res.json({
-    consent: await consented(id), ai_available: openRouterEnabled() && encryptionReady(), enrolled: (await enrolable(id)).length,
+    consent: await consented(id), listen: voiceEnabled() && (await voiceConsented(id)), snapshots: encryptionReady(), ai_available: openRouterEnabled() && encryptionReady(), enrolled: (await enrolable(id)).length,
     // for the demo, the team can say who has walked in; the patient's own screen never offers this
     people: team ? (await q("SELECT id, name FROM contacts WHERE patient_id=$1 AND circle IN ('close','carer','other') ORDER BY name", [id])).rows : [],
   });
@@ -95,11 +100,36 @@ r.post('/patients/:id/vision/snapshot', requireTeamOrPatient, rateLimit((req) =>
   if (waiting >= MAX_WAITING) return res.json({ saved: false, reason: 'enough_waiting' });
   const { iv, data } = encrypt(buf);
   const snap = (await q("INSERT INTO face_snapshots (patient_id, mime, iv, data) VALUES ($1,'image/jpeg',$2,$3) RETURNING id", [id, iv, data])).rows[0];
-  const n = (await q('SELECT count(*)::int AS n FROM acquaintances WHERE patient_id=$1 AND snapshot_id IS NOT NULL', [id])).rows[0].n + 1;
+  const n = (await q("SELECT COALESCE(MAX(substring(name from '[0-9]+$')::int), 0)::int + 1 AS n FROM acquaintances WHERE patient_id=$1 AND name ~ '^New person [0-9]+$'", [id])).rows[0].n;
   const a = (await q(`INSERT INTO acquaintances (patient_id, name, name_key, relation_hint, first_seen, last_seen, status, snapshot_id)
                         VALUES ($1,$2,$3,'seen by the camera', now(), now(), 'noticed', $4) RETURNING id`, [id, `New person ${n}`, `new-person-${n}-${snap.id}`, snap.id])).rows[0];
   record('vision', id, 'A face matching no one was seen more than once; one snapshot is held for a caregiver to review (name and agreement first)');
-  res.status(201).json({ saved: true, acquaintance_id: a.id });
+  res.status(201).json({ saved: true, acquaintance_id: a.id, name: `New person ${n}` });
+}));
+
+// What was said while the camera was on, as words only (the sound is never kept): the live transcript on the phone sends each finished phrase.
+// It is written in the diary as a line "Talking with <who>: ...", so it builds under that person in the people web, and the memory engine reads it
+// like any diary line: whatever it learns waits for a caregiver to confirm. It needs both the camera and the voice agreement.
+r.post('/patients/:id/vision/heard', requireTeamOrPatient, rateLimit((req) => `heard|${req.user.id}`, { max: 90, windowMs: 60 * 1000 }), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await consented(id)) || !(await voiceConsented(id))) return res.status(403).json({ error: 'camera_and_voice_consent_required' });
+  const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  if (text.length < 3) return res.json({ saved: false });
+  let who = null; let contactId = null;
+  if (req.body?.contact_id) {
+    const c = (await q('SELECT id, name FROM contacts WHERE id=$1 AND patient_id=$2', [Number(req.body.contact_id), id])).rows[0];
+    if (c) { who = c.name; contactId = c.id; }
+  } else if (req.body?.acquaintance_id) {
+    const a = (await q("SELECT name FROM acquaintances WHERE id=$1 AND patient_id=$2 AND status <> 'dismissed'", [Number(req.body.acquaintance_id), id])).rows[0];
+    if (a) who = a.name;
+  }
+  const line = who ? `Talking with ${who}: ${text}` : text;
+  const row = (await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now(), $2, 'glasses', 1) RETURNING id", [id, line])).rows[0];
+  if (contactId) await q('INSERT INTO entry_contacts (entry_id, contact_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [row.id, contactId]);
+  record('vision', id, `A phrase heard while the camera was on was written in the diary${who ? ' under the person in view' : ''}; what is learned from it waits for a caregiver`);
+  void engine.onEntrySaved(row.id, 'patient');
+  void syncAcquaintances(id).catch(() => {});
+  res.status(201).json({ saved: true, with: who });
 }));
 
 const staffOnly = (req, res, next) => (req.user?.role === 'patient' ? res.status(403).json({ error: 'forbidden' }) : next());
@@ -116,8 +146,12 @@ r.post('/patients/:id/vision/snapshot/:sid/name', staffOnly, wrap(async (req, re
   if (name.length < 2) return res.status(400).json({ error: 'a name is required' });
   const key = name.toLowerCase();
   if ((await q('SELECT 1 FROM acquaintances WHERE patient_id=$1 AND name_key=$2', [id, key])).rows.length) return res.status(409).json({ error: 'name_in_use' });
+  const old = (await q('SELECT name FROM acquaintances WHERE patient_id=$1 AND snapshot_id=$2', [id, Number(req.params.sid)])).rows[0]?.name;
   const row = (await q("UPDATE acquaintances SET name=$3, name_key=$4, status='confirmed', decided_by=$5, decided_at=now() WHERE patient_id=$1 AND snapshot_id=$2 RETURNING id", [id, Number(req.params.sid), name, key, req.user.name])).rows[0];
   if (!row) return res.status(404).json({ error: 'not_found' });
+  // what was heard while they were "New person N" now reads under their real name
+  if (old) await q("UPDATE entries SET text = replace(text, $2, $3) WHERE patient_id=$1 AND source='glasses' AND text LIKE $4", [id, `Talking with ${old}:`, `Talking with ${name}:`, `Talking with ${old}:%`]);
+  void syncAcquaintances(id).catch(() => {});
   res.json({ id: row.id, name });
 }));
 

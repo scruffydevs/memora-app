@@ -2,14 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, photoUrl } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
 import { createTracker, cropFaceCanvas, detectFaces, getStatus, loadDetector } from '../vision/faces.js';
-import { fingerprint, learn, whoIs } from '../vision/recognise.js';
+import { distance, fingerprint, learn, whoIs } from '../vision/recognise.js';
+import { startLiveTranscript } from '../voice/live.js';
 
 // The live camera view: stands in for the smart glasses until they are connected. The phone camera looks; a small detector on the phone
 // marks every face it sees. When a new face has stayed in view for a moment, a small crop of just that face is sent for recognition. If it
 // is someone the patient knows, Memora does not announce them: it lets the patient try to place them, and only after the team's waiting time
-// does a gentle nudge follow (that part lives in the Voice Diary). Nothing from the camera is kept. The team can also pretend someone has
+// does a gentle nudge follow (that part lives in the Voice Diary). A new face leaves one held snapshot, and the conversation is kept as words only. The team can also pretend someone has
 // walked in, so the demo works with no camera and no AI service.
 const RESEND_MS = 30000; // a face that stays in view is asked about again after this long
+const MIN_FACE = 90; // a face narrower than this (in camera pixels) is too small for a good photo: ask the person to come closer
 const FRAME_MS = 80; // about 12 looks a second
 
 export default function LiveView({ pid, demo = false, onSeen }) {
@@ -24,33 +26,63 @@ export default function LiveView({ pid, demo = false, onSeen }) {
   const s = status.data;
   const people = useRef(new Map()); // contact id -> face fingerprints, learned on this phone from stored photos and never saved
   const [learning, setLearning] = useState(null);
+  const strangers = useRef([]); // new faces seen this session: { print, id, name }, so the same face never makes a second card
+  const subject = useRef(null); const visible = useRef(0); // who is in view (a contact or a new person) and when a face was last in view
+  const mic = useRef(null); const conn = useRef(null);
+  const [listening, setListening] = useState(false); const [heard, setHeard] = useState(''); const [note, setNote] = useState('');
   const canRecognise = Boolean(s?.enrolled > 0);
 
   useEffect(() => () => stop(), []); // eslint-disable-line react-hooks/exhaustive-deps
-  function stop() { cancelAnimationFrame(raf.current); stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; tracker.current.reset(); labels.current.clear(); setOn(false); setFaces(0); }
+  function stop() { stopListening(); cancelAnimationFrame(raf.current); stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; tracker.current.reset(); labels.current.clear(); setOn(false); setFaces(0); }
 
   // Who is this steady face? The phone turns a close crop into a fingerprint and compares it with the people it has learned. Nothing leaves the phone
-  // but the answer: a person's number, and only when it is a clear match. A doubtful match is "not recognised".
+  // but the answer: a person's number, and only when it is a clear match. A face nobody matches is a new person: once it is clearly in view, one
+  // good snapshot is held (encrypted) as a blank card in the people web for a caregiver to name or reject, and what is heard from then on builds under it.
   async function ask(track) {
     busy.current = true; tracker.current.mark(track.id, { sent: performance.now(), label: 'Recognising' });
     try {
-      if (!people.current.size) { labels.current.set(track.id, 'Face seen'); return; }
+      if (track.box.w < MIN_FACE) { labels.current.set(track.id, 'Come a little closer'); tracker.current.mark(track.id, { sent: performance.now() - RESEND_MS + 2500 }); return; }
       const print = await fingerprint(cropFaceCanvas(video.current, track.box, 0.45, 224));
-      const hit = print ? whoIs(print, people.current) : null;
-      if (!hit) { // look again in a few seconds; a face nobody matches after two looks is only counted (never saved), so a caregiver can be asked who it is
-        const attempts = (track.attempts || 0) + 1; labels.current.set(track.id, 'Not recognised');
-        tracker.current.mark(track.id, { sent: performance.now() - RESEND_MS + 6000, attempts });
-        if (attempts === 2) { // counted, and one small snapshot is held (encrypted) as a blank new person for a caregiver to name or reject
-          api.post(`/api/patients/${pid}/vision/unknown`).catch(() => {});
-          try { api.post(`/api/patients/${pid}/vision/snapshot`, { image: cropFaceCanvas(video.current, track.box, 0.45, 224).toDataURL('image/jpeg', 0.85) }).catch(() => {}); } catch { /* no snapshot */ }
-        }
+      const hit = print && people.current.size ? whoIs(print, people.current) : null;
+      if (hit) {
+        const out = await api.post(`/api/patients/${pid}/vision/seen`, { contact_id: hit.id });
+        onSeen?.(out); labels.current.set(track.id, out.person || 'Someone you know'); subject.current = { contact_id: hit.id };
         return;
       }
-      const out = await api.post(`/api/patients/${pid}/vision/seen`, { contact_id: hit.id });
-      onSeen?.(out);
-      labels.current.set(track.id, out.person || 'Someone you know');
+      if (!print) { labels.current.set(track.id, 'Face seen'); tracker.current.mark(track.id, { sent: performance.now() - RESEND_MS + 4000 }); return; }
+      const known = strangers.current.find((x) => distance(print, x.print) < 0.5); // the same new face as before: no second card
+      if (known) { labels.current.set(track.id, known.name); subject.current = { acquaintance_id: known.id }; return; }
+      const attempts = (track.attempts || 0) + 1; labels.current.set(track.id, 'New face');
+      tracker.current.mark(track.id, { sent: performance.now() - RESEND_MS + 5000, attempts });
+      if (attempts === 2 && s?.snapshots) {
+        api.post(`/api/patients/${pid}/vision/unknown`).catch(() => {});
+        const image = cropFaceCanvas(video.current, track.box, 0.6, 320).toDataURL('image/jpeg', 0.85);
+        const out = await api.post(`/api/patients/${pid}/vision/snapshot`, { image }).catch((e) => ({ saved: false, error: e.message }));
+        if (out.saved) { strangers.current.push({ print, id: out.acquaintance_id, name: out.name }); labels.current.set(track.id, out.name); subject.current = { acquaintance_id: out.acquaintance_id }; setNote(`${out.name} was added to the people web with a photo, waiting for a caregiver.`); }
+        else setNote(out.reason === 'enough_waiting' ? 'Several new people are already waiting for a caregiver.' : `A new face was seen but could not be saved (${out.error || 'try again'}).`);
+      } else if (attempts === 2) api.post(`/api/patients/${pid}/vision/unknown`).catch(() => {});
     } catch { labels.current.set(track.id, 'Not recognised'); } finally { busy.current = false; }
   }
+
+  // Listen to the conversation while the camera is on: the words appear live and each finished phrase is written in the diary under the person in view.
+  // Only words are kept, never the sound. It runs only with the patient's voice agreement, and it shows plainly that it is listening.
+  async function listen() {
+    setErr('');
+    try {
+      const { token } = await api.post(`/api/patients/${pid}/voice/live-token`);
+      mic.current = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+      conn.current = await startLiveTranscript(mic.current, token, {
+        onPartial: (t) => setHeard(t),
+        onCommitted: (t) => {
+          setHeard(t); const fresh = performance.now() - visible.current < 5000 ? subject.current : null; // only attach to someone who is still in view
+          api.post(`/api/patients/${pid}/vision/heard`, { text: t, ...(fresh || {}) }).catch(() => {});
+        },
+        onError: () => {},
+      });
+      setListening(true);
+    } catch { stopListening(); setErr('Could not start listening. Check the microphone and try again.'); }
+  }
+  function stopListening() { conn.current?.stop(); conn.current = null; mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; setListening(false); setHeard(''); }
 
   // Learn the patient's people from their stored photos (only those who agreed). Kept in memory for this session.
   async function enrol() {
@@ -76,13 +108,14 @@ export default function LiveView({ pid, demo = false, onSeen }) {
       for (const t of tracks) {
         const x = ox + t.box.x * k; const y = oy + t.box.y * k; const bw = t.box.w * k; const bh = t.box.h * k;
         const label = labels.current.get(t.id) || (t.steady ? 'Looking' : '');
-        const known = label && !['Looking', 'Recognising', 'Not recognised', 'Face seen'].includes(label);
+        const known = label && !['Looking', 'Recognising', 'Not recognised', 'Face seen', 'New face', 'Come a little closer'].includes(label) && !/^New person/.test(label);
         g.strokeStyle = known ? '#FFD27A' : '#86D4A0'; g.beginPath(); g.roundRect?.(x, y, bw, bh, 10); if (!g.roundRect) g.rect(x, y, bw, bh); g.stroke();
         if (demo && label) { // the name shows only on the team's screen; the patient is never told who it is
           const tw = g.measureText(label).width + 14; g.fillStyle = known ? '#FFD27A' : '#86D4A0'; g.fillRect(x, y - 24, tw, 22); g.fillStyle = '#1b1a18'; g.fillText(label, x + 7, y - 8);
         }
         if (t.steady && !busy.current && (!t.sent || now - t.sent > RESEND_MS) && (canRecognise || demo)) { if (canRecognise) ask(t); else { tracker.current.mark(t.id, { sent: now }); labels.current.set(t.id, 'Face seen'); } }
       }
+      if (tracks.length) visible.current = now;
       setFaces((n) => (n === tracks.length ? n : tracks.length));
     }).catch((e) => { setErr((cur) => cur || `The face marker stopped: ${e.message}`); });
   }
@@ -126,7 +159,9 @@ export default function LiveView({ pid, demo = false, onSeen }) {
       )}
       {on && diag && <p className="text-xs text-muted tabular-nums">Face marker: {diag.state}{diag.progress ? ` · downloading ${diag.progress}` : ''}{diag.engine ? ` (${diag.engine})` : ''} · {diag.looks} looks · last saw {diag.last} · {diag.ms} ms{diag.error ? ` · ${diag.error}` : ''}{learning ? ` · learned faces: ${learning}` : ''}</p>}
       {err && <Notice tone="terra">{err}</Notice>}
-      <div className="flex flex-wrap gap-2">{on ? <Btn kind="ghost" onClick={stop}>Stop looking</Btn> : <Btn onClick={start}>Look around</Btn>}</div>
+      {note && <Notice tone="sage">{note}</Notice>}
+      {listening && <div className="rounded-xl border border-terra/40 bg-terra/10 px-3 py-2"><p className="text-sm font-semibold text-terra">● Listening to the conversation. Words only are kept, never the sound.</p>{heard && <p className="text-lg leading-snug">“{heard}”</p>}</div>}
+      <div className="flex flex-wrap gap-2">{on ? <Btn kind="ghost" onClick={stop}>Stop looking</Btn> : <Btn onClick={start}>Look around</Btn>}{on && s.listen && (listening ? <Btn kind="ghost" onClick={stopListening}>Stop listening</Btn> : <Btn kind="sage" onClick={listen}>Listen to the conversation</Btn>)}</div>
       {!canRecognise && <p className="text-sm text-muted">{demo ? 'Faces are marked on the phone. Recognising who they are needs a stored photo of each person who agreed (People tab); until then use the buttons below to pretend.' : 'Faces are marked on this phone. Recognising people needs photos of the people who agreed.'}</p>}
       {demo && (
         <div>

@@ -22,6 +22,9 @@ r.get('/patients/:id/captured', wrap(async (req, res) => {
   const practice = (await q('SELECT s.id, s.started_at, s.level, s.recalled, s.ended_at, c.name AS person FROM recall_sessions s LEFT JOIN contacts c ON c.id = s.target_contact_id WHERE s.patient_id=$1 ORDER BY s.started_at DESC LIMIT 15', [id])).rows;
   const fromPractice = (await q("SELECT id, text, status, tier, created_at FROM memories WHERE patient_id=$1 AND created_by='Recall practice' AND status <> 'retracted' ORDER BY created_at DESC LIMIT 15", [id])).rows;
 
+  // new faces held for a caregiver: the photo, the name so far, and how much was heard with them
+  const newcomers = (await q("SELECT id, name, snapshot_id, status, first_seen FROM acquaintances WHERE patient_id=$1 AND snapshot_id IS NOT NULL AND status <> 'dismissed' ORDER BY id DESC LIMIT 10", [id])).rows;
+
   // belongings the glasses or camera saw
   const seen = (await q("SELECT id, item, place, noted_at, status FROM reminders WHERE patient_id=$1 AND source_kind='glasses' ORDER BY noted_at DESC LIMIT 15", [id])).rows;
 
@@ -31,7 +34,7 @@ r.get('/patients/:id/captured', wrap(async (req, res) => {
   // the live trail of what the backend did with it (counts and labels only)
   const trail = recent(60, id).filter((e) => e.kind === 'voice' || e.kind === 'vision' || /camera|face|recall|spoken|speech/i.test(e.text)).slice(-20).reverse();
 
-  res.json({ lines, practice, from_practice: fromPractice, seen, unknown_faces_today: Number(unknown), trail });
+  res.json({ lines, newcomers, practice, from_practice: fromPractice, seen, unknown_faces_today: Number(unknown), trail });
 }));
 
 export default r;

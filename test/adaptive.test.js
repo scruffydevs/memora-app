@@ -985,3 +985,27 @@ test('unknown face snapshot: held as a blank new person, only the team sees it, 
   for (let i = 0; i < 5; i++) await admin('POST', url('/vision/snapshot'), { image: snap });
   assert.equal((await admin('POST', url('/vision/snapshot'), { image: snap })).json.saved, false);
 });
+
+test('conversation while the camera is on: words only, written in the diary under the person in view, and renamed with them', async () => {
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3') });
+  process.env.ELEVENLABS_API_KEY = 'test-key'; process.env.PHOTO_ENC_KEY = 'ab'.repeat(32);
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true, 'consent.voice': false } });
+  assert.equal((await admin('POST', url('/vision/heard'), { text: 'I work at the bakery' })).status, 403, 'needs the voice agreement too');
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true, 'consent.voice': true } });
+  assert.equal((await admin('GET', url('/vision/status'))).json.listen, true);
+  await q('DELETE FROM acquaintances WHERE patient_id=$1 AND snapshot_id IS NOT NULL', [P.id]);
+  const snap = `data:image/jpeg;base64,${Buffer.from('a face').toString('base64')}`;
+  const s1 = await admin('POST', url('/vision/snapshot'), { image: snap });
+  assert.equal(s1.status, 201); assert.match(s1.json.name, /^New person \d+$/);
+  const heard = await admin('POST', url('/vision/heard'), { text: 'I work at the bakery near the station', acquaintance_id: s1.json.acquaintance_id });
+  assert.equal(heard.status, 201); assert.equal(heard.json.with, s1.json.name);
+  const line = (await q("SELECT text, source FROM entries WHERE patient_id=$1 AND source='glasses' ORDER BY id DESC LIMIT 1", [P.id])).rows[0];
+  assert.equal(line.text, `Talking with ${s1.json.name}: I work at the bakery near the station`);
+  // naming the new person carries what was heard to their real name
+  const sid = (await q('SELECT snapshot_id FROM acquaintances WHERE id=$1', [s1.json.acquaintance_id])).rows[0].snapshot_id;
+  assert.equal((await admin('POST', url(`/vision/snapshot/${sid}/name`), { name: 'Raksha Nair' })).status, 200);
+  assert.match((await q("SELECT text FROM entries WHERE patient_id=$1 AND source='glasses' ORDER BY id DESC LIMIT 1", [P.id])).rows[0].text, /^Talking with Raksha Nair:/);
+  assert.equal((await admin('GET', url('/captured'))).json.newcomers.some((n) => n.name === 'Raksha Nair'), true);
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});

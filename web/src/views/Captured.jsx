@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { api } from '../api.js';
+import Snapshot from './Snapshot.jsx';
 import { Btn, Card, Chip, H2, Notice, dateTime, useAsync } from '../ui.jsx';
 
 // What the voice (ElevenLabs) and the camera have produced, and what each became in memory. Read only: the team and caregivers can look here,
@@ -56,6 +57,14 @@ export default function Captured({ pid }) {
         )}
         {x.unknown_faces_today > 0 && <div className="mt-3"><Notice tone="gold">{x.unknown_faces_today} time{x.unknown_faces_today === 1 ? '' : 's'} today a face matched no one in People. Only the count is kept, plus at most a few held snapshots in Review.</Notice></div>}
       </Card>
+
+      {x.newcomers.length > 0 && (
+        <Card className="p-5">
+          <p className="font-display text-xl font-bold">New faces the camera saw</p>
+          <p className="text-sm text-muted mb-3">Held for a caregiver: name them in Review, then add their agreement and photo in People.</p>
+          <ul className="flex flex-wrap gap-4">{x.newcomers.map((n) => <li key={n.id} className="text-center"><Snapshot pid={pid} id={n.snapshot_id} size={140} /><p className="mt-1 font-semibold">{n.name}</p><p className="text-xs text-muted">{dateTime(n.first_seen)} · {n.status === 'confirmed' ? 'named' : 'waiting'}</p></li>)}</ul>
+        </Card>
+      )}
 
       {x.seen.length > 0 && (
         <Card className="p-5">

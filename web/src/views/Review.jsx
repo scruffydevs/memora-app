@@ -40,7 +40,7 @@ function NewPeople({ pid, canAddPeople }) {
       <ul className="divide-y divide-line">
         {list.map((p) => (
           <li key={p.id} className="py-3 flex flex-wrap items-center gap-3">
-            {p.snapshot_id && <Snapshot pid={pid} id={p.snapshot_id} size={72} />}
+            {p.snapshot_id && <Snapshot pid={pid} id={p.snapshot_id} size={120} />}
             <div className="mr-auto min-w-[12rem]">
               <p className="font-semibold text-lg">{p.name}{p.relation_hint && <span className="ml-2 text-sm font-normal text-muted">{p.relation_hint}</span>}</p>
               {p.lines[0] && <p className="text-sm text-muted">“{p.lines[0].text}” · {dateTime(p.lines[0].ts)}</p>}
