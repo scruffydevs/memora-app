@@ -69,10 +69,10 @@ const CSP = [
 // The on-device face marker is a 15 MB WebAssembly file. Sent as it is, a phone on a slow connection can take a minute; compressed it is about a
 // quarter of that. Only those files are compressed (and kept in memory once made), never the live streams or the API.
 const gzCache = new Map();
-const TYPES = { '.wasm': 'application/wasm', '.js': 'application/javascript; charset=UTF-8', '.tflite': 'application/octet-stream' };
+const TYPES = { '.wasm': 'application/wasm', '.js': 'application/javascript; charset=UTF-8', '.tflite': 'application/octet-stream', '.bin': 'application/octet-stream', '.json': 'application/json' };
 const gzipLarge = (root) => (req, res, next) => {
   const ext = path.extname(req.path);
-  if (req.method !== 'GET' || !TYPES[ext] || !req.path.startsWith('/mediapipe/') || !/\bgzip\b/.test(req.get('accept-encoding') || '')) return next();
+  if (req.method !== 'GET' || !TYPES[ext] || !(req.path.startsWith('/mediapipe/') || req.path.startsWith('/facemodels/')) || !/\bgzip\b/.test(req.get('accept-encoding') || '')) return next();
   const file = path.normalize(path.join(root, decodeURIComponent(req.path)));
   if (!file.startsWith(root) || !fs.existsSync(file)) return next();
   const key = `${file}|${fs.statSync(file).mtimeMs}`;

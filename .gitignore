@@ -158,4 +158,4 @@ vite.config.ts.timestamp-*
 
 # Built screens for the Android app
 web/dist-app/
-web/public/mediapipe/wasm/
+web/public/facemodels/

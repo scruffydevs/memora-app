@@ -4,15 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node scripts/copy-mediapipe.mjs && vite --host",
-    "build": "node scripts/copy-mediapipe.mjs && vite build",
+    "dev": "node scripts/copy-facemodels.mjs && vite --host",
+    "build": "node scripts/copy-facemodels.mjs && vite build",
     "preview": "vite preview --host",
-    "build:app": "node scripts/copy-mediapipe.mjs && vite build --mode app --outDir dist-app --emptyOutDir"
+    "build:app": "node scripts/copy-facemodels.mjs && vite build --mode app --outDir dist-app --emptyOutDir"
   },
   "dependencies": {
     "@capacitor/core": "^8.6.3",
     "@capacitor/geolocation": "^8.0.0",
-    "@mediapipe/tasks-vision": "^1.2.3",
+    "@vladmandic/face-api": "^1.7.15",
     "d3-force": "^3.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
