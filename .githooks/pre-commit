@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+echo "wHACKiest: classifying staged changes..."
+node scripts/whackiest-classify.mjs

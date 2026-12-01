@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+MESSAGE_FILE="$1"
+SOURCE="${2:-}"
+
+# Preserve explicit -m/-F messages, merge commits, squash commits and templates.
+if [ -n "$SOURCE" ]; then
+  exit 0
+fi
+
+GIT_DIR="$(git rev-parse --git-dir)"
+SUGGESTION="$GIT_DIR/WHACKIEST_SUGGESTION"
+
+if [ -f "$SUGGESTION" ]; then
+  cat "$SUGGESTION" > "$MESSAGE_FILE"
+  rm -f "$SUGGESTION"
+fi

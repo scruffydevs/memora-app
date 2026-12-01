@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+MESSAGE_FILE="$1"
+FIRST_LINE="$(sed -e '/^[[:space:]]*#/d' "$MESSAGE_FILE" | sed -n '1p' | tr -d '\r')"
+PREFIX='^(whack|unbreak|polish|brainwave|experiment|blueprint|scribble|tune|checkpoint): .{5,}$'
+
+if ! printf '%s\n' "$FIRST_LINE" | grep -Eq "$PREFIX"; then
+  echo "Invalid wHACKiest commit message."
+  echo "Expected: <allowed-prefix>: <imperative description>"
+  exit 1
+fi

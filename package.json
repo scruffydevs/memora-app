@@ -14,7 +14,9 @@
     "seed": "node scripts/seed.js",
     "leaktest": "node scripts/leaktest.js",
     "test": "node --test test/e2e.test.js test/memory.test.js test/health.test.js test/onboarding.test.js test/adaptive.test.js test/patient.test.js test/family.test.js test/appserve.test.js",
-    "set-password": "node scripts/set-password.js"
+    "set-password": "node scripts/set-password.js",
+    "whackiest:classify": "node scripts/whackiest-classify.mjs",
+    "readme:generate": "node scripts/generate-readme.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",

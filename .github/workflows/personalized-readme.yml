@@ -1,0 +1,58 @@
+name: Personalized README Generator
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "web/src/**"
+      - "mobile/**"
+      - "docs/**"
+      - "migrations/**"
+      - "package.json"
+      - "package-lock.json"
+      - "!README.md"
+      - "!README.generated.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: personalized-readme
+  cancel-in-progress: true
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Generate README
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          WHACKIEST_MODEL: openai/gpt-4o-mini
+          README_OUTPUT: README.md
+        run: node scripts/generate-readme.mjs
+
+      - name: Create review pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: "scribble: refresh personalized README"
+          branch: automation/personalized-readme
+          delete-branch: true
+          title: "scribble: refresh personalized README"
+          body: |
+            Automated README proposal generated from the project brief and tracked repository metadata.
+            Please verify every claim and ensure planned features are not described as implemented.
+          add-paths: README.md

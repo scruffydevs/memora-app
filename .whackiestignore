@@ -1,0 +1,8 @@
+# Add repository-specific sensitive paths here
+.env
+.env.*
+**/secrets/**
+**/credentials/**
+**/patient-data/**
+**/uploads/**
+**/backups/**
