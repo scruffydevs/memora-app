@@ -44,6 +44,29 @@ export function profilePatch(a, current = {}) {
   return { ...current, ...p };
 }
 
+// The close family and carers named in onboarding become people in the patient file (and so in the family web).
+// Someone removed from the answers is removed again, but only if onboarding added them; people added by hand are left alone.
+export async function syncPeople(id, answers) {
+  const listed = [];
+  for (const [key, circle] of [['family.close', 'close'], ['family.carers', 'carer']]) for (const p of answers[key] || []) listed.push({ ...p, circle });
+  const have = (await q('SELECT id, name, source FROM contacts WHERE patient_id=$1', [id])).rows;
+  const keep = new Set();
+  for (const p of listed) {
+    const row = have.find((c) => c.name.toLowerCase() === p.name.toLowerCase());
+    const relationship = (p.relation || p.designation || '').slice(0, 60) || null; // a carer with only a role: the role says what they are
+    if (row) {
+      keep.add(row.id);
+      if (row.source === 'onboarding') await q('UPDATE contacts SET relationship=$2, designation=$3, circle=$4, consent_noted=$5 WHERE id=$1', [row.id, relationship, p.designation || null, p.circle, p.consent]);
+      else await q('UPDATE contacts SET circle=$2, designation=COALESCE($3, designation) WHERE id=$1', [row.id, p.circle, p.designation || null]); // a hand-made person keeps their own words
+    } else {
+      const c = (await q("INSERT INTO contacts (patient_id, name, relationship, designation, circle, source, consent_noted) VALUES ($1,$2,$3,$4,$5,'onboarding',$6) RETURNING id", [id, p.name, relationship, p.designation || null, p.circle, p.consent])).rows[0];
+      keep.add(c.id);
+    }
+    if (!p.consent && row) await q('DELETE FROM photos WHERE contact_id=$1', [row.id]);
+  }
+  for (const c of have) if (c.source === 'onboarding' && !keep.has(c.id)) await q('DELETE FROM contacts WHERE id=$1', [c.id]);
+}
+
 async function applyToProfile(id, answers, userName) {
   const name = answers['about.name'];
   if (name) await q('UPDATE patients SET name=$2 WHERE id=$1 AND name <> $2', [id, name]);
@@ -73,6 +96,7 @@ r.put('/patients/:id/intake', requireAdmin, wrap(async (req, res) => {
            ON CONFLICT (patient_id) DO UPDATE SET answers=EXCLUDED.answers, step=EXCLUDED.step, updated_at=now(), updated_by=EXCLUDED.updated_by`,
     [id, JSON.stringify(answers), step, req.user.name]);
   await applyToProfile(id, answers, req.user.name);
+  await syncPeople(id, answers);
   record('profile', id, `Onboarding saved: ${progress(answers).done} of ${progress(answers).total} questions answered`);
   res.json(summary(await get(id)));
 }));

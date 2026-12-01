@@ -136,6 +136,13 @@ export const CARDS = [
     ],
   },
   {
+    id: 'family', title: 'Close family and carers', intro: 'The small circle around them. This sets the baseline the family web grows from, and what the assistant can mention.',
+    fields: [
+      { key: 'close', label: 'Close family', type: 'people', circle: 'close', help: 'Husband or wife, children, brothers and sisters, grandchildren. Say how each is related ("Meera’s son" works too).' },
+      { key: 'carers', label: 'Carers looking after them', type: 'people', circle: 'carer', designation: true, help: 'Who is assigned to them, and what each one does, for example "Home nurse, mornings" or "Day carer".' },
+    ],
+  },
+  {
     id: 'support', title: 'People and support', intro: 'Who looks after them, and who decides when they cannot.',
     fields: [
       { key: 'carer', label: 'Main carer', type: 'text', key_question: true },
@@ -190,6 +197,14 @@ export function cleanAnswer(field, v) {
     case 'tags': { const out = (Array.isArray(v) ? v : []).map((x) => String(x).trim().slice(0, 80)).filter(Boolean).slice(0, 30); return out.length ? out : undefined; }
     case 'month': return monthText(String(v)) ? String(v) : undefined;
     case 'toggle': return typeof v === 'boolean' ? v : undefined;
+    case 'people': { // a short list of people: name, how related, what they do (carers), and whether they agree to a photo
+      const seen = new Set();
+      const out = (Array.isArray(v) ? v : []).map((p) => ({
+        name: String(p?.name ?? '').trim().slice(0, 80), relation: String(p?.relation ?? '').trim().slice(0, 40),
+        designation: String(p?.designation ?? '').trim().slice(0, 60), consent: p?.consent === true,
+      })).filter((p) => { const k = p.name.toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; }).slice(0, 12);
+      return out.length ? out : undefined;
+    }
     case 'time': return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : undefined;
     default: return undefined;
   }
@@ -201,6 +216,7 @@ export function valueText(field, v) {
   if (field.type === 'month') return monthText(v);
   if (field.type === 'time') return timeText(v);
   if (field.type === 'toggle') return v ? 'Yes' : 'No';
+  if (field.type === 'people') return v.map((p) => `${p.name}${p.relation || p.designation ? ` (${[p.relation, p.designation].filter(Boolean).join(', ')})` : ''}`).join('; ');
   if (Array.isArray(v)) return v.join(', ');
   return String(v);
 }

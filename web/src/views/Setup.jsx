@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { api, fileToDataUrl } from '../api.js';
+import { api, fileToDataUrl, forgetPhoto } from '../api.js';
 import { Avatar, Btn, Card, Chip, Notice, TagInput, Toggle, useAsync } from '../ui.jsx';
 import { CARDS, fieldKey, isEmpty, labelFor, FIELD_BY_KEY } from '../../../shared/intake.js';
 import { TimeField, DocumentReader, MedicineList, chipBtn } from './SetupTools.jsx';
@@ -28,6 +28,53 @@ function Question({ f, value, onChange }) {
     case 'tags': return <TagInput value={value || []} onChange={onChange} placeholder="Type one, then press Enter" />;
     default: return null;
   }
+}
+
+// A short list of people (close family, or the carers assigned). Saved with the card, they become people in the patient file.
+// A photo can be added to anyone who has been saved and agreed to it.
+function PeopleField({ pid, f, value, onChange, savedValue }) {
+  const list = value || [];
+  const savedKey = JSON.stringify((savedValue || []).map((p) => [p.name, p.consent]));
+  const contacts = useAsync(() => api.get(`/api/patients/${pid}/contacts`), [pid, savedKey]);
+  const [msg, setMsg] = useState(null);
+  const [ver, setVer] = useState(0);
+  const file = useRef(null); const target = useRef(null);
+  const put = (i, patch) => onChange(list.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const row = (p) => (contacts.data || []).find((c) => c.name.toLowerCase() === (p.name || '').trim().toLowerCase());
+  const upload = async (e) => {
+    const f0 = e.target.files?.[0]; e.target.value = '';
+    const c = target.current; if (!f0 || !c) return;
+    try { await api.post(`/api/patients/${pid}/photos`, { contactId: c.id, label: c.name, dataUrl: await fileToDataUrl(f0) }); if (c.photo_id) forgetPhoto(c.photo_id); setMsg({ tone: 'sage', t: `Photo of ${c.name} saved, encrypted.` }); setVer((v) => v + 1); contacts.reload(); }
+    catch (er) { setMsg({ tone: 'terra', t: er.message === 'photo_consent_required' ? 'Switch on the profile photo agreement first (the Profile photo card).' : er.message }); }
+  };
+  return (
+    <div className="space-y-3">
+      <input ref={file} type="file" accept="image/*" className="hidden" onChange={upload} />
+      {list.map((p, i) => {
+        const c = row(p); const saved = (savedValue || []).some((s) => s.name.toLowerCase() === (p.name || '').trim().toLowerCase());
+        return (
+          <div key={i} className="rounded-xl border border-line bg-sand/40 p-3 space-y-2">
+            <div className="flex gap-3 items-start">
+              {c ? <Avatar photoId={c.photo_id} name={c.name} size={56} version={ver} /> : <div className="h-14 w-14 shrink-0 rounded-full bg-line" aria-hidden="true" />}
+              <div className="grid flex-1 gap-2 sm:grid-cols-2">
+                <input className="input" placeholder="Name" aria-label="Name" value={p.name || ''} onChange={(e) => put(i, { name: e.target.value })} />
+                <input className="input" placeholder={f.circle === 'carer' ? 'How related, if at all' : 'How related: daughter, brother, Meera’s son'} aria-label="How related" value={p.relation || ''} onChange={(e) => put(i, { relation: e.target.value })} />
+                {f.designation && <input className="input sm:col-span-2" placeholder="Designation: home nurse, day carer, physiotherapist" aria-label="Designation" value={p.designation || ''} onChange={(e) => put(i, { designation: e.target.value })} />}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-5 w-5 accent-[var(--c-terra)]" checked={p.consent === true} onChange={(e) => put(i, { consent: e.target.checked })} />Agrees to a photo being stored</label>
+              {c && c.consent_noted && <Btn kind="ghost" type="button" onClick={() => { target.current = c; file.current?.click(); }}>{c.photo_id ? 'Change photo' : 'Add photo'}</Btn>}
+              {p.consent === true && !saved && <span className="text-xs text-muted">Press Next to save, then add a photo.</span>}
+              <button type="button" className="ml-auto text-sm font-semibold text-terra hover:underline" onClick={() => onChange(list.filter((_, j) => j !== i))}>Remove</button>
+            </div>
+          </div>
+        );
+      })}
+      {msg && <Notice tone={msg.tone}>{msg.t}</Notice>}
+      {list.length < 12 && <Btn kind="ghost" type="button" onClick={() => onChange([...list, { name: '', relation: '', designation: '', consent: false }])}>+ Add {f.circle === 'carer' ? 'a carer' : 'a person'}</Btn>}
+    </div>
+  );
 }
 
 function PhotoBlock({ pid, consentSaved }) {
@@ -137,6 +184,7 @@ function Wizard({ pid, initial, ai, go, defaultName }) {
                   {f.help && <p className="text-sm text-muted -mt-1 mb-2">{f.help}</p>}
                   {key === 'health.medicines'
                     ? <MedicineList pid={pid} version={medVer} onSummary={(text) => (text !== (answers[key] || '') ? set(key, text) : null)} />
+                    : f.type === 'people' ? <PeopleField pid={pid} f={f} value={answers[key]} savedValue={saved[key]} onChange={(v) => set(key, v)} />
                     : f.type === 'scale' ? <ScaleRow f={f} value={answers[key]} onChange={(v) => set(key, v)} /> : <Question f={f} value={answers[key]} onChange={(v) => set(key, v)} />}
                 </div>
               );

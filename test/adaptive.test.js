@@ -362,3 +362,29 @@ test('the family web is built from the records, grows with new ones, and is team
   assert.equal((await alice('GET', url('/family-web'))).status, 403);
   assert.equal((await admin('GET', '/api/patients/99999/family-web')).status, 404);
 });
+
+test('onboarding close family and carers become people with a circle and a designation, and follow the answers', async () => {
+  const put = (answers) => admin('PUT', url('/intake'), { answers });
+  const r1 = await put({
+    'family.close': [{ name: 'Ishaan', relation: "Meera's son", consent: true }, { name: 'Nandini', relation: 'Sister', consent: false }, { name: '', relation: 'nobody' }],
+    'family.carers': [{ name: 'Joseph', designation: 'Home nurse, mornings', consent: false }],
+  });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.json.answers['family.close'].length, 2, 'a row with no name is dropped');
+  const rows = (await q('SELECT name, relationship, designation, circle, source, consent_noted FROM contacts WHERE patient_id=$1 ORDER BY name', [P.id])).rows;
+  const by = (n) => rows.find((x) => x.name === n);
+  assert.deepEqual([by('Ishaan').circle, by('Ishaan').relationship, by('Ishaan').consent_noted, by('Ishaan').source], ['close', "Meera's son", true, 'onboarding']);
+  assert.deepEqual([by('Joseph').circle, by('Joseph').designation, by('Joseph').relationship], ['carer', 'Home nurse, mornings', 'Home nurse, mornings']);
+  assert.equal(by('Meera').source, 'manual', 'a person added by hand is untouched');
+
+  // the family web places them, and shows the designation
+  const web = (await admin('GET', url('/family-web'))).json;
+  const ish = web.people.find((p) => p.label === 'Ishaan'); const joe = web.people.find((p) => p.label === 'Joseph');
+  assert.equal(ish.circle, 'close'); assert.equal(ish.gen, 2, "Meera's son is a grandchild");
+  assert.equal(joe.designation, 'Home nurse, mornings'); assert.equal(joe.group, 'care');
+
+  // removed from the answers: removed from the file, but only what onboarding added
+  await put({ 'family.close': [{ name: 'Ishaan', relation: "Meera's son", consent: true }], 'family.carers': null });
+  const left = (await q('SELECT name FROM contacts WHERE patient_id=$1', [P.id])).rows.map((x) => x.name);
+  assert.ok(left.includes('Ishaan') && left.includes('Meera') && !left.includes('Joseph') && !left.includes('Nandini'));
+});

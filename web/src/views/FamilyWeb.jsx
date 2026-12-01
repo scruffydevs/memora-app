@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY } from 'd3-force';
-import { api } from '../api.js';
-import { Btn, Card, Chip, H2, Notice } from '../ui.jsx';
+import { api, photoUrl } from '../api.js';
+import { Avatar, Btn, Card, Chip, H2, Notice } from '../ui.jsx';
 import { SAMPLE, RELATIONS, addPerson, contextPool, matchSeeds, spread } from '../familyWeb.js';
 
 // A playground: the people in a patient's life as a family tree, with the things that connect them (a garden, a song, a Sunday).
@@ -10,10 +10,9 @@ import { SAMPLE, RELATIONS, addPerson, contextPool, matchSeeds, spread } from '.
 const GEN_LABEL = { '-1': 'Parents', 0: 'Her own generation', 1: 'Children', 2: 'Grandchildren' };
 const COLOR = { family: '#7DB7F0', care: '#6FD0C0', patient: '#F4A261', theme: '#C4B5FD' };
 const GAP = 150;
-const radius = (n) => (n.relation === 'Patient' ? 20 : n.relation ? 15 : 7);
+const radius = (n) => (n.relation === 'Patient' ? 22 : n.circle === 'close' ? 18 : n.relation ? 15 : 7);
 const colorOf = (n) => (n.relation === 'Patient' ? COLOR.patient : n.relation ? COLOR[n.group] || COLOR.family : COLOR.theme);
 const LINK = { family: [120, 0.3], spouse: [58, 0.9], parent: [105, 0.55], sibling: [90, 0.35], friend: [150, 0.12], care: [150, 0.12], about: [82, 0.15] };
-const QUESTIONS = ['Who brings the flowers?', 'Tell me about her husband', 'Who can sit with her in the garden?', 'Who helps with tea?', 'Who knows about Mysuru?'];
 
 function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height }) {
   const wrap = useRef(null); const canvas = useRef(null); const sim = useRef(null);
@@ -21,6 +20,15 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
   const view = useRef({ k: 1, x: 0, y: 0 });
   const st = useRef({ selected, act, reveal, born, hover: null, size: { w: 600, h: 400 }, drag: null, moved: false, fitted: false });
   st.current.selected = selected; st.current.act = act; st.current.reveal = reveal; st.current.born = born;
+  // photos are fetched once each and drawn inside the person's circle
+  const imgs = useRef(new Map());
+  useEffect(() => {
+    for (const n of nodes) {
+      if (!n.photoId || imgs.current.has(n.photoId)) continue;
+      imgs.current.set(n.photoId, null);
+      photoUrl(n.photoId).then((u) => { const im = new Image(); im.onload = () => imgs.current.set(n.photoId, im); im.src = u; }).catch(() => {});
+    }
+  }, [nodes]);
 
   useEffect(() => {
     const ns = nodes.map((n) => {
@@ -101,6 +109,9 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
         g.beginPath(); g.arc(n.x, n.y, n.r, 0, Math.PI * 2);
         if (n.passed) { g.fillStyle = '#1b1a18'; g.fill(); g.strokeStyle = colorOf(n); g.lineWidth = 2 / k; g.setLineDash([4 / k, 3 / k]); g.stroke(); g.setLineDash([]); }
         else { g.fillStyle = colorOf(n); g.fill(); }
+        const im = n.photoId ? imgs.current.get(n.photoId) : null;
+        if (im) { g.save(); g.beginPath(); g.arc(n.x, n.y, n.r - 1.5, 0, Math.PI * 2); g.clip(); const sz = Math.min(im.width, im.height); g.drawImage(im, (im.width - sz) / 2, (im.height - sz) / 2, sz, sz, n.x - n.r, n.y - n.r, n.r * 2, n.r * 2); g.restore(); }
+        if (n.circle) { g.strokeStyle = n.circle === 'close' ? '#E7C27A' : '#6FD0C0'; g.lineWidth = 2.5 / k; g.setLineDash(n.circle === 'carer' ? [3 / k, 3 / k] : []); g.beginPath(); g.arc(n.x, n.y, n.r + 1.5 / k, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); }
         if (n.id === sel || n.id === hover) { g.strokeStyle = '#fff'; g.lineWidth = 2.5 / k; g.beginPath(); g.arc(n.x, n.y, n.r + 3 / k, 0, Math.PI * 2); g.stroke(); }
         if (s) { g.strokeStyle = '#FFD27A'; g.lineWidth = 2 / k; g.beginPath(); g.arc(n.x, n.y, n.r + 2 / k, 0, Math.PI * 2); g.stroke(); }
         if (B && B.id === n.id) { const age = (t - B.at) / 1400; if (age < 1) { g.strokeStyle = `rgba(134,212,160,${1 - age})`; g.lineWidth = 3 / k; g.beginPath(); g.arc(n.x, n.y, n.r + age * 46, 0, Math.PI * 2); g.stroke(); } }
@@ -113,7 +124,7 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
         const text = n.passed ? `${n.label} †` : n.label; const dim = A && !s && n.id !== sel;
         g.lineWidth = 3 / k; g.strokeStyle = 'rgba(24,23,21,0.9)'; g.strokeText(text, n.x, n.y + n.r + 4 / k);
         g.fillStyle = dim ? 'rgba(216,213,207,0.4)' : n.id === sel || s ? '#ffffff' : '#d8d5cf'; g.fillText(text, n.x, n.y + n.r + 4 / k);
-        if (n.relation && (k > 0.7) && !dim) { g.font = `${10.5 / k}px system-ui, sans-serif`; g.fillStyle = 'rgba(216,213,207,0.55)'; g.fillText(n.relation, n.x, n.y + n.r + 18 / k); g.font = `${12 / k}px system-ui, sans-serif`; }
+        if (n.relation && (k > 0.7) && !dim) { g.font = `${10.5 / k}px system-ui, sans-serif`; g.fillStyle = 'rgba(216,213,207,0.55)'; g.fillText(n.designation || n.relation, n.x, n.y + n.r + 18 / k); g.font = `${12 / k}px system-ui, sans-serif`; }
       }
       g.restore();
     };
@@ -150,6 +161,8 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
         <span><i className="inline-block h-0.5 w-5 align-middle bg-white/50" /> parent and child</span>
         <span><i className="inline-block h-0.5 w-5 align-middle border-t border-dashed border-white/50" /> brother or sister</span>
         <span><i className="inline-block h-0.5 w-5 align-middle border-t border-dotted" style={{ borderColor: '#6FD0C0' }} /> friends and care</span>
+        <span><i className="inline-block h-2.5 w-2.5 rounded-full align-middle border-2" style={{ borderColor: '#E7C27A' }} /> close family</span>
+        <span><i className="inline-block h-2.5 w-2.5 rounded-full align-middle border-2 border-dashed" style={{ borderColor: '#6FD0C0' }} /> assigned carer</span>
         <span>† passed away</span>
       </div>
     </div>
@@ -197,6 +210,7 @@ export default function FamilyWeb({ pid, canAdd = false }) {
   const edges = useMemo(() => { const ids = new Set(nodes.map((n) => n.id)); return fam.edges.filter((e) => ids.has(e.source) && ids.has(e.target)); }, [fam, nodes]);
   const pool = useMemo(() => (act ? contextPool(all, fam.edges, act, { limit: 10 }) : []), [act, all, fam]);
   const sel = byId.get(selected);
+  const members = useMemo(() => fam.people.filter((p) => p.relation && p.relation !== 'Patient'), [fam]);
 
   // the glow spreads one step at a time
   useEffect(() => {
@@ -223,7 +237,7 @@ export default function FamilyWeb({ pid, canAdd = false }) {
       const patientNode = fam.people.find((p) => p.relation === 'Patient');
       const rel = `${SAY[form.relation]}${sel && sel.id !== patientNode?.id && sel.contactId ? ` of ${sel.label}` : ''}${form.passed ? ', late' : ''}`;
       try {
-        await api.post(`/api/patients/${pid}/contacts`, { name: form.name.trim(), relationship: rel.slice(0, 60) });
+        await api.post(`/api/patients/${pid}/contacts`, { name: form.name.trim(), relationship: rel.slice(0, 60), circle: form.relation === 'carer' || form.relation === 'doctor' ? 'carer' : ['friend'].includes(form.relation) ? 'other' : 'close' });
         setForm({ ...form, name: '', passed: false }); await load();
       } catch (er) { setToast({ tone: 'terra', t: er.message }); }
       return undefined;
@@ -235,7 +249,6 @@ export default function FamilyWeb({ pid, canAdd = false }) {
     } catch { setToast({ tone: 'terra', t: 'Pick a person in the web first.' }); }
   };
   const reset = () => { setFam(sampleFam()); setAct(null); setSelected('lakshmi'); setToast(null); };
-  const questions = sample ? QUESTIONS : [...fam.themes.slice(0, 3).map((t) => `Who knows about ${t.label.toLowerCase()}?`), 'Who looks after her?'].slice(0, 4);
   const links = fam.edges.filter((e) => e.source === selected || e.target === selected).map((e) => ({ n: byId.get(e.source === selected ? e.target : e.source), type: e.type })).filter((x) => x.n);
   const contextText = pool.map((r) => `[${r.a.toFixed(2)}] ${r.line}`).join('\n');
 
@@ -264,12 +277,31 @@ export default function FamilyWeb({ pid, canAdd = false }) {
             <Btn type="submit">Ask</Btn>
             {act && <Btn kind="ghost" type="button" onClick={() => { setAct(null); setQuery(''); }}>Clear</Btn>}
           </form>
-          <div className="flex flex-wrap gap-2">{questions.map((q) => <button key={q} type="button" className="rounded-full border border-line bg-sand px-3 py-1 text-sm font-semibold text-muted hover:text-ink" onClick={() => ask(q)}>{q}</button>)}</div>
           <Card className="p-2"><Canvas nodes={nodes} edges={edges} selected={selected} onSelect={setSelected} act={act} reveal={reveal} born={born} height={560} /></Card>
           <p className="text-xs text-muted">Scroll to zoom, drag the background to move, drag a person to pull them. Click a person to select them; the new person you add is connected to the selected one.</p>
         </div>
 
         <div className="space-y-4">
+          {members.length > 0 && (
+            <Card className="p-5 space-y-4">
+              <p className="font-display text-xl font-bold">Family and carers <span className="text-muted font-normal text-base">({members.length})</span></p>
+              {[['Close family', members.filter((p) => p.circle === 'close' || (!p.circle && p.group === 'family'))], ['Carers', members.filter((p) => p.circle === 'carer' || (!p.circle && p.group === 'care' && p.circle !== 'close'))], ['Others', members.filter((p) => p.circle === 'other')]].filter(([, l]) => l.length).map(([title, l]) => (
+                <div key={title}>
+                  <p className="label">{title}</p>
+                  <ul className="space-y-1.5">
+                    {l.map((p) => (
+                      <li key={p.id}>
+                        <button type="button" onClick={() => setSelected(p.id)} className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left hover:border-terra ${p.id === selected ? 'border-terra bg-tterra' : 'border-line bg-card'}`}>
+                          <Avatar photoId={p.photoId} name={p.label} size={40} />
+                          <span className="min-w-0"><span className="block font-semibold truncate">{p.label}{p.passed ? ' †' : ''}</span><span className="block text-sm text-muted truncate">{[...new Set([p.relation, p.designation].filter(Boolean))].join(' · ')}</span></span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </Card>
+          )}
           {act && (
             <Card className="p-5 space-y-3">
               <div><p className="font-display text-xl font-bold">The context pool</p><p className="text-sm text-muted">{pool.length} lit, strongest first. The glow starts where the question points and weakens with every link it crosses.</p></div>
@@ -295,7 +327,12 @@ export default function FamilyWeb({ pid, canAdd = false }) {
           {sel && (
             <Card className="p-5 space-y-3">
               <div className="flex flex-wrap items-center gap-2"><Chip tone={sel.relation ? 'sage' : 'plain'}>{sel.relation || 'Theme'}</Chip>{sel.passed && <Chip tone="terra">Passed away{typeof sel.passed === 'number' ? ` ${sel.passed}` : ''}</Chip>}{sel.added && <Chip tone="gold">Added just now</Chip>}</div>
-              <h3 className="font-display text-2xl font-bold leading-tight">{sel.label}</h3>
+              <div className="flex items-center gap-3">
+                {sel.relation && <Avatar photoId={sel.photoId} name={sel.label} size={64} />}
+                <div><h3 className="font-display text-2xl font-bold leading-tight">{sel.label}</h3>
+                  {sel.designation && <p className="text-muted font-semibold">{sel.designation}</p>}</div>
+              </div>
+              {sel.circle && <Chip tone={sel.circle === 'close' ? 'gold' : 'sage'}>{sel.circle === 'close' ? 'Close family' : 'Assigned carer'}</Chip>}
               {sel.facts?.length ? <ul className="list-disc pl-5 space-y-1">{sel.facts.map((f) => <li key={f}>{f}</li>)}</ul> : sel.relation ? <p className="text-sm text-muted">Nothing recorded about them yet.</p> : null}
               <div><p className="label">Connected to ({links.length})</p>
                 <div className="flex flex-wrap gap-2">{links.map(({ n, type }) => <button key={`${n.id}-${type}`} type="button" onClick={() => setSelected(n.id)} className="rounded-full border border-line bg-card px-3 py-1 text-sm font-semibold hover:border-terra">{n.label}<span className="ml-1.5 text-xs text-muted">{type === 'parent' ? 'family' : type}</span></button>)}</div>

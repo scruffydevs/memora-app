@@ -66,9 +66,10 @@ export async function saveProfile(id, b, userName) {
 }
 
 // ---------- people ----------
+const CIRCLES = ['close', 'carer', 'other'];
 r.get('/patients/:id/contacts', wrap(async (req, res) => {
   res.json((await q(
-    `SELECT c.id, c.name, c.relationship, c.mention, c.enrolled, c.consent_noted, c.last_seen,
+    `SELECT c.id, c.name, c.relationship, c.designation, c.circle, c.mention, c.enrolled, c.consent_noted, c.last_seen,
             (SELECT p.id FROM photos p WHERE p.contact_id=c.id ORDER BY p.created_at DESC LIMIT 1) AS photo_id
        FROM contacts c WHERE c.patient_id=$1 ORDER BY c.name`, [req.params.id])).rows);
 }));
@@ -78,8 +79,8 @@ r.post('/patients/:id/contacts', requireAdmin, wrap(async (req, res) => {
   const name = str(b.name, 120);
   if (!name) return res.status(400).json({ error: 'name is required' });
   res.status(201).json((await q(
-    'INSERT INTO contacts (patient_id, name, relationship, mention, enrolled, consent_noted) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-    [req.params.id, name, str(b.relationship, 60), str(b.mention, 400), Boolean(b.enrolled), Boolean(b.consent_noted)])).rows[0]);
+    'INSERT INTO contacts (patient_id, name, relationship, designation, circle, mention, enrolled, consent_noted) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
+    [req.params.id, name, str(b.relationship, 60), str(b.designation, 60), CIRCLES.includes(b.circle) ? b.circle : 'other', str(b.mention, 400), Boolean(b.enrolled), Boolean(b.consent_noted)])).rows[0]);
 }));
 
 r.put('/contacts/:id', requireAdmin, wrap(async (req, res) => {
@@ -87,8 +88,8 @@ r.put('/contacts/:id', requireAdmin, wrap(async (req, res) => {
   const name = str(b.name, 120);
   if (!name) return res.status(400).json({ error: 'name is required' });
   const row = (await q(
-    'UPDATE contacts SET name=$2, relationship=$3, mention=$4, enrolled=$5, consent_noted=$6 WHERE id=$1 RETURNING *',
-    [req.params.id, name, str(b.relationship, 60), str(b.mention, 400), Boolean(b.enrolled), Boolean(b.consent_noted)])).rows[0];
+    'UPDATE contacts SET name=$2, relationship=$3, mention=$4, enrolled=$5, consent_noted=$6, designation=$7, circle=COALESCE($8, circle), source=\'manual\' WHERE id=$1 RETURNING *',
+    [req.params.id, name, str(b.relationship, 60), str(b.mention, 400), Boolean(b.enrolled), Boolean(b.consent_noted), str(b.designation, 60), CIRCLES.includes(b.circle) ? b.circle : null])).rows[0];
   if (!row) return res.status(404).json({ error: 'not_found' });
   // Withdrawn consent removes that person's photos.
   if (!row.consent_noted) await q('DELETE FROM photos WHERE contact_id=$1', [row.id]);

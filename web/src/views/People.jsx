@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { api, fileToDataUrl, forgetPhoto } from '../api.js';
 import { Avatar, Btn, Card, Chip, Field, H2, Notice, Toggle, useAsync } from '../ui.jsx';
 
-const BLANK = { name: '', relationship: '', mention: '', enrolled: false, consent_noted: false };
+const BLANK = { name: '', relationship: '', designation: '', circle: 'other', mention: '', enrolled: false, consent_noted: false };
 
 function Form({ initial, onSave, onCancel }) {
   const [f, setF] = useState(initial);
@@ -12,6 +12,14 @@ function Form({ initial, onSave, onCancel }) {
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Name"><input className="input" value={f.name} onChange={(e) => set('name', e.target.value)} autoFocus /></Field>
         <Field label="Relationship"><input className="input" value={f.relationship || ''} onChange={(e) => set('relationship', e.target.value)} placeholder="e.g. daughter, neighbour, doctor" /></Field>
+      </div>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <Field label="Circle" hint="Close family and assigned carers form the baseline of the family web">
+          <select className="input" value={f.circle || 'other'} onChange={(e) => set('circle', e.target.value)}>
+            <option value="close">Close family</option><option value="carer">Assigned carer</option><option value="other">Someone else</option>
+          </select>
+        </Field>
+        <Field label="Designation" hint="What they do, for a carer: home nurse, day carer"><input className="input" value={f.designation || ''} onChange={(e) => set('designation', e.target.value)} /></Field>
       </div>
       <div className="mt-4"><Field label="What to mention" hint="A gentle conversation starter, like a shared memory"><input className="input" value={f.mention || ''} onChange={(e) => set('mention', e.target.value)} /></Field></div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -42,8 +50,10 @@ function Person({ c, pid, onChange, onEdit, setMsg }) {
         <Avatar photoId={c.photo_id} name={c.name} size={84} />
         <div className="min-w-0 flex-1">
           <p className="font-display text-xl font-bold leading-tight">{c.name}</p>
-          <p className="text-muted">{c.relationship || 'No relationship set'}</p>
+          <p className="text-muted">{[c.relationship, c.designation].filter(Boolean).join(' · ') || 'No relationship set'}</p>
           <div className="flex flex-wrap gap-2 mt-2">
+            {c.circle === 'close' && <Chip tone="sage">Close family</Chip>}
+            {c.circle === 'carer' && <Chip tone="gold">Assigned carer</Chip>}
             {c.enrolled && <Chip tone="sage">Enrolled</Chip>}
             <Chip tone={c.consent_noted ? 'gold' : 'plain'}>{c.consent_noted ? 'Consent noted' : 'No consent yet'}</Chip>
           </div>

@@ -40,17 +40,24 @@ const label = (text, fallback) => { const t = String(text || '').trim(); return 
 //          memories:[{text, subject_type, subject_id}], entries:[{id,text,contacts:[contactId]}] }
 export function buildFamily(input) {
   const { patient, contacts = [], places = [], likes = [], calming = [], memories = [], entries = [] } = input;
-  let state = { people: [{ id: 'patient', label: patient.name, relation: 'Patient', gen: 0, group: 'family', facts: [] }], themes: [], edges: [] };
+  let state = { people: [{ id: 'patient', label: patient.name, relation: 'Patient', gen: 0, group: 'family', facts: [], ...(patient.photo_id ? { photoId: patient.photo_id } : {}) }], themes: [], edges: [] };
   const idOf = new Map(); // contact id -> node id
   const how = new Map(); // node id -> what it was linked to, in words
-  const parsed = new Map(contacts.map((c) => [c.id, parseRelation(c.relationship, contacts, c.id)]));
+  const parsed = new Map(contacts.map((c) => {
+    const p = parseRelation(c.relationship || c.designation, contacts, c.id);
+    if (c.circle === 'carer' && !p.known) { p.kind = 'carer'; p.order = 6; } // an assigned carer is care, whatever their job is called
+    return [c.id, p];
+  }));
   const order = [...contacts].sort((a, b) => parsed.get(a.id).order - parsed.get(b.id).order || a.name.localeCompare(b.name));
 
   const place = (c, p, rel, toNode) => {
     const out = addPerson(state, { name: c.name, relation: rel, toId: toNode, passed: p.passed });
     state = out.state;
     const node = state.people.find((x) => x.id === out.id);
-    node.relation = label(c.relationship, 'In their life'); node.contactId = c.id; delete node.added;
+    node.relation = label(c.relationship || c.designation, 'In their life'); node.contactId = c.id; delete node.added;
+    if (c.designation) node.designation = c.designation; // what they do, for a carer: shown under their name
+    if (c.circle && c.circle !== 'other') node.circle = c.circle; // close family or an assigned carer
+    if (c.photo_id) node.photoId = c.photo_id;
     idOf.set(c.id, out.id); how.set(out.id, out.linked);
     return node;
   };

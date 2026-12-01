@@ -87,7 +87,7 @@ export function namesInFreeText(answers) {
 export function buildMessages(answers, extraNames = []) {
   const facts = factsFromAnswers(answers);
   const missing = missingKeyQuestions(answers).map((k) => labelFor(k));
-  const names = [answers['about.name'], answers['about.preferred'], answers['support.carer'], answers['support.emergency_name'], answers['diagnosis.doctor'], ...extraNames, ...namesInFreeText(answers)].filter(Boolean).map((name) => ({ name }));
+  const names = [answers['about.name'], answers['about.preferred'], answers['support.carer'], answers['support.emergency_name'], answers['diagnosis.doctor'], ...(answers['family.close'] || []).map((p) => p.name), ...(answers['family.carers'] || []).map((p) => p.name), ...extraNames, ...namesInFreeText(answers)].filter(Boolean).map((name) => ({ name }));
   const places = [answers['about.area'], answers['diagnosis.clinic'], answers['diagnosis.by']].filter(Boolean).map((label) => ({ label }));
   const gate = createGate({ contacts: names, places });
   const lines = facts.map((f) => `[${f.key}] ${f.label}: ${gate.mask(f.text)}`);

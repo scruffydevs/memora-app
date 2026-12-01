@@ -38,8 +38,8 @@ r.get('/patients/:id/graph', requireTeamOrPatient, wrap(async (req, res) => {
   const file = node({ id: `file:${id}`, type: 'file', label: 'Patient file', text: 'Everything recorded about them: history, health, preferences, people, medicines, places and logs.', ts: prof?.updated_at ?? null });
   link(me.id, file.id, 'has');
 
-  for (const c of (await q('SELECT id, name, relationship, mention FROM contacts WHERE patient_id=$1 ORDER BY name', [id])).rows) {
-    node({ id: `contact:${c.id}`, type: 'contact', label: c.name, text: [c.relationship, c.mention && `Mention: ${c.mention}`].filter(Boolean).join('. ') || 'A person in their life' });
+  for (const c of (await q('SELECT id, name, relationship, designation, circle, mention FROM contacts WHERE patient_id=$1 ORDER BY name', [id])).rows) {
+    node({ id: `contact:${c.id}`, type: 'contact', label: c.name, text: [c.relationship, c.designation, c.circle === 'close' && 'Close family', c.circle === 'carer' && 'Assigned carer', c.mention && `Mention: ${c.mention}`].filter(Boolean).join('. ') || 'A person in their life' });
     link(file.id, `contact:${c.id}`, 'holds');
   }
   for (const p of (await q('SELECT id, label FROM places WHERE patient_id=$1 ORDER BY label', [id])).rows) {
