@@ -57,7 +57,7 @@ export function createApp() {
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
     });
     next();
   });
@@ -109,6 +109,16 @@ export function createApp() {
   api.use(patientActivity);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use('/api', api);
+
+  // The Android app is a thin shell that opens this address, so a new version of the screens reaches every phone the next time the
+  // app is opened, with no new APK. Its build (web/dist-app, made by `npm run build`) is served under /app. The page itself is never
+  // cached; the files it names are fingerprinted, so they can be cached for good.
+  const appDist = process.env.APP_DIST || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dist-app');
+  if (fs.existsSync(path.join(appDist, 'index.html'))) {
+    const page = (res) => res.set('Cache-Control', 'no-cache, must-revalidate');
+    app.use('/app', express.static(appDist, { index: 'index.html', setHeaders: (res, file) => (file.endsWith('.html') ? page(res) : res.set('Cache-Control', 'public, max-age=31536000, immutable')) }));
+    app.get(/^\/app(\/.*)?$/, (_req, res) => { page(res); res.sendFile(path.join(appDist, 'index.html')); });
+  }
 
   // If the web app has been built (web/dist), serve it from the same URL. One deploy, one app slot.
   const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dist');

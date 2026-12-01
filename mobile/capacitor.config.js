@@ -1,16 +1,18 @@
-// By default the APK carries the Memora screens inside it (built by `npm run build:web` into ../web/dist-app) and
-// talks to the server over HTTPS. A web change therefore needs a new APK.
+// The APK is a thin shell: it opens the live Memora app from the server (https://memora-app.deploygrid.net/app/), so every change to
+// the screens reaches every phone the next time the app is opened. There is no new APK to install for web or server changes. A new
+// APK is only needed when something native changes (a permission, a plugin, the icon or the server address).
 //
-// Live mode, for fast iteration: set MEMORA_URL and the app loads the website from that address instead, so a web
-// update shows up without a new install.   MEMORA_URL=https://memora-app.deploygrid.net npx cap sync android
-const live = process.env.MEMORA_URL;
+//   MEMORA_URL       another server to open (default: the deployed site), for example http://192.168.1.20:3000/app/
+//   MEMORA_BUNDLED=1 pack the screens into the APK instead (works offline, but needs a new APK for every change; see README)
+const bundled = process.env.MEMORA_BUNDLED === '1';
+const url = process.env.MEMORA_URL || 'https://memora-app.deploygrid.net/app/';
 
 module.exports = {
   appId: 'app.memora.mobile',
   appName: 'Memora',
-  webDir: '../web/dist-app',
-  server: live
-    ? { url: live, cleartext: live.startsWith('http://'), allowNavigation: [new URL(live).host] }
-    : { androidScheme: 'https' },
+  webDir: bundled ? '../web/dist-app' : 'www',
+  server: bundled
+    ? { androidScheme: 'https' }
+    : { url, cleartext: url.startsWith('http://'), allowNavigation: [new URL(url).host], errorPath: 'offline.html' },
   android: { allowMixedContent: false },
 };

@@ -1,34 +1,29 @@
 # Memora Android app
 
-A real Android app (an APK) for **caregivers**. The Memora team console and the backend showcase live on the website only (`/admin`, `/admin/showcase`); they are not in this app, and team accounts cannot sign in here.
+A real Android app (an APK) for **caregivers** and for the **patient** (the one-button Voice Diary). The Memora team console and the backend showcase live on the website only (`/admin`, `/admin/showcase`); they are not in this app, and team accounts cannot sign in here.
 
-The Memora screens are packed inside it, so it opens straight into the app with no
-browser involved, and it adds one thing a website cannot do: read a watch's daily numbers (sleep, steps, heart rate,
-resting heart rate, heart rate variability, blood oxygen, active calories) from **Health Connect** on the phone and
-send them to Memora.
+The APK is a **thin shell** that opens the live Memora app from the server (`/app`). It adds what a website cannot do: it reads a watch's daily numbers (sleep, steps, heart rate, resting heart rate, heart rate variability, blood oxygen, active calories) from **Health Connect** on the phone, and records the patient's voice for the Voice Diary.
 
 How the data gets here: the watch syncs to its own app (for the Amazfit Bip 5, the Zepp app), the watch app writes to
 Health Connect, and this app reads Health Connect when you tap **Sync now** on the **Watch** tab.
 
-## How the app talks to the server
+## Updates: no new APK needed
 
-The screens are built into the APK (`web/dist-app`) and call the server over HTTPS
-(`https://memora-app.deploygrid.net` by default). Because the screens are not served by the server, the app signs in
-with a session token (sent as `Authorization: Bearer`) kept on the phone, instead of the cookie a website uses. The
-server only allows cross-origin calls from the phone's own origin, and never with cookies.
+The app opens `https://memora-app.deploygrid.net/app/`. The server serves the app's screens there (the build made by `npm run build` in the repo root, into `web/dist-app`). So **every web or server change reaches every phone the next time the app is opened**: deploy the site and reopen the app. The page itself is never cached; its files are fingerprinted, so they download once.
 
-A change to the screens or the server address therefore needs a new APK. For fast iteration there is a live mode that
-loads the website instead (see below).
+Install a new APK only when something native changes: a permission, a Capacitor plugin, the icon, or the address above. With no internet the app shows a friendly offline page and a Try again button.
 
-The server must be redeployed with this version before the app can sign in.
+The app signs in with a session token (sent as `Authorization: Bearer`) kept on the phone, because it is a separate client from the website, not because of CORS: the screens come from the same server they call.
+
+To open another server (for example a laptop on the same Wi-Fi), build with `MEMORA_URL=http://192.168.1.20:3000/app/`. To pack the screens inside the APK instead (works offline, but every change needs a new APK), build with `MEMORA_BUNDLED=1` after `npm run build:web`.
 
 ## Get the APK (no Android Studio needed)
 
-1. On GitHub open **Actions → Android app → Run workflow** (it also runs when `mobile/` or `web/src/` change).
+1. On GitHub open **Actions → Android app → Run workflow** (it also runs when `mobile/` changes). You only need to do this once now, and again only when something native changes.
 2. When it finishes, download the **memora-debug-apk** artifact from the run and unzip it.
 3. Copy `app-debug.apk` to the phone and open it. Allow "install unknown apps" when asked.
 
-To point the app at another server, set a repository variable `MEMORA_API` (Settings → Variables) before running.
+To open another server, set a repository variable `MEMORA_URL` (Settings → Variables) before running.
 
 ## Set up the phone
 

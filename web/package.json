@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",
-    "preview": "vite preview --host"
+    "preview": "vite preview --host",
+    "build:app": "vite build --mode app --outDir dist-app --emptyOutDir"
   },
   "dependencies": {
     "@capacitor/core": "^8.6.3",

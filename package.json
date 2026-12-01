@@ -8,12 +8,12 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "build": "npm --prefix web install && npm --prefix web run build",
+    "build": "npm --prefix web install && npm --prefix web run build && npm --prefix web run build:app",
     "dev": "node --watch src/index.js",
     "migrate": "node src/migrate.js",
     "seed": "node scripts/seed.js",
     "leaktest": "node scripts/leaktest.js",
-    "test": "node --test test/e2e.test.js test/memory.test.js test/health.test.js test/onboarding.test.js test/adaptive.test.js test/patient.test.js test/family.test.js",
+    "test": "node --test test/e2e.test.js test/memory.test.js test/health.test.js test/onboarding.test.js test/adaptive.test.js test/patient.test.js test/family.test.js test/appserve.test.js",
     "set-password": "node scripts/set-password.js"
   },
   "dependencies": {
