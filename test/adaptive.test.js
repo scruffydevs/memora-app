@@ -808,3 +808,54 @@ test('safe zones: a caregiver sets one, leaving starts a grace period, the alert
   assert.equal((await alerts()).filter((a) => a.status === 'raised').length, 0);
   assert.equal((await alice('GET', '/api/config/maps')).json.min_alert_radius_m, 100);
 });
+
+test('the Remind tab: belongings, things to remember and to do are sorted from what was said, the newest place wins, the glasses can report, and the voice answers where things are', async () => {
+  const { classifyPlain, _setSorterForTests } = await import('../src/reminders.js');
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  assert.deepEqual(classifyPlain('I left my glasses on the kitchen table.')[0], { kind: 'belonging', item: 'glasses', place: 'on the kitchen table', detail: null, when_text: null });
+  assert.equal(classifyPlain('Okay, just, just remember till, uh, 64th page I read.')[0].detail, 'read up to page 64');
+  assert.equal(classifyPlain('The tea was lovely today.').length, 0, 'ordinary talk is not a reminder');
+  assert.equal(classifyPlain('Sushila sat with her in the garden and the jasmine was in flower.').length, 0, 'in flower is not a place');
+
+  await newEntry('I put the spectacles in the drawer of the bedside table.');
+  await newEntry('Okay, just, just remember till, uh, 64th page I read.');
+  await newEntry('I need to call the pharmacy tomorrow morning.');
+  const t1 = (await alice('GET', url('/reminders'))).json;
+  const spec = t1.belongings.find((b) => b.item === 'spectacles');
+  assert.ok(spec && /in the drawer/.test(spec.place) && spec.source_kind === 'typed');
+  assert.ok(t1.remember.some((r) => r.detail === 'read up to page 64'));
+  assert.ok(t1.todo.some((r) => /call the pharmacy/.test(r.item)));
+
+  // the glasses saw them somewhere newer: that is now the answer, the drawer is history
+  assert.equal((await alice('POST', url('/reminders/seen'), { item: 'spectacles', place: 'on the veranda chair' })).status, 201);
+  const t2 = (await alice('GET', url('/reminders'))).json;
+  const spec2 = t2.belongings.find((b) => b.item === 'spectacles');
+  assert.equal(spec2.place, 'on the veranda chair'); assert.equal(spec2.source_kind, 'glasses'); assert.ok(spec2.earlier.some((e) => /drawer/.test(e.place)));
+  assert.equal((await alice('POST', url('/reminders/seen'), { item: 'keys' })).status, 400);
+
+  // asking: the Remind tab's box and the voice
+  const a1 = (await alice('POST', url('/reminders/ask'), { question: 'Where did I leave my spectacles?' })).json;
+  assert.equal(a1.found, true); assert.match(a1.answer, /veranda chair/); assert.match(a1.answer, /last seen/);
+  assert.equal((await alice('POST', url('/reminders/ask'), { question: 'Where is my umbrella?' })).json.found, false);
+  process.env.ELEVENLABS_API_KEY = 'test-key'; _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3') });
+  await admin('PUT', url('/intake'), { answers: { 'consent.voice': true } });
+  const v = (await admin('POST', url('/voice/turn'), { text: 'Where did I leave my spectacles?' })).json;
+  assert.equal(v.kind, 'where'); assert.match(v.reply, /veranda chair/); assert.ok(v.trace.some((x) => /seen by the glasses/.test(x)));
+  assert.equal((await admin('POST', url('/voice/turn'), { text: 'Where is my umbrella?' })).json.kind, 'where');
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+
+  // an AI sorter is optional, sees masked words, and only what was said is kept
+  process.env.OPENROUTER_API_KEY = 'test-key'; delete process.env.PORTFOLIO_AI;
+  let sent; _setSorterForTests(async (m) => { sent = m; return JSON.stringify({ items: [{ kind: 'belonging', item: 'reading lamp', place: 'in the study', detail: null, when: null }, { kind: 'belonging', item: 'diamond ring', place: 'in the safe', detail: null, when: null }] }); });
+  await newEntry('Meera said the reading lamp is in the study.');
+  const t3 = (await alice('GET', url('/reminders'))).json;
+  assert.ok(t3.belongings.some((b) => b.item === 'reading lamp' && b.place === 'in the study'));
+  assert.ok(!t3.belongings.some((b) => b.item === 'diamond ring'), 'an item the words never said is dropped');
+  assert.ok(!/Meera/.test(JSON.stringify(sent)), 'names are masked before the model');
+  _setSorterForTests(); process.env.OPENROUTER_API_KEY = ''; process.env.PORTFOLIO_AI = 'off';
+
+  // a person marks things done or not wanted; another patient's caregiver cannot touch them
+  assert.equal((await alice('POST', `/api/reminders/${t3.todo[0].id}/done`)).status, 200);
+  assert.ok(!(await alice('GET', url('/reminders'))).json.todo.some((x) => x.id === t3.todo[0].id));
+  assert.equal((await bob('POST', `/api/reminders/${t3.remember[0].id}/dismiss`)).status, 403);
+});

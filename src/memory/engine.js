@@ -9,6 +9,7 @@ import { MemoryError } from './model.js';
 import { callOpenRouter, openRouterEnabled } from '../llm.js';
 import { record } from '../activity.js';
 import { syncAcquaintances } from '../acquaintances.js';
+import { syncReminders } from '../reminders.js';
 
 export const enabled = () => process.env.MEMORY_ENGINE !== 'off';
 
@@ -53,6 +54,7 @@ export const engine = {
     const parts = [out.added && `${out.added} added`, out.candidates && `${out.candidates} waiting for review`, out.reinforced && `${out.reinforced} strengthened`, out.duplicates && `${out.duplicates} already known`].filter(Boolean);
     record('memory', entry.patient_id, out.skipped ? `Diary entry saved; not read (${out.skipped.replace(/_/g, ' ')})` : `Diary entry read: ${parts.join(', ') || 'nothing worth keeping'}`);
     await syncAcquaintances(entry.patient_id).catch(() => {}); // a name in this line, or in what was learned from it, joins the people web at once
+    await syncReminders(entry.patient_id).catch(() => {}); // where they left something, or something to remember, joins the Remind tab at once
     return { entryId: entry.id, patientId: entry.patient_id, ...out };
   },
   onEntrySaved: (entryId, speaker) => safely('diary entry', () => engine.ingestEntry(entryId, { speaker })),

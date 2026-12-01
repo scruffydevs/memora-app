@@ -14,18 +14,20 @@ import Watch from './views/Watch.jsx';
 import PatientShowcase from './views/PatientShowcase.jsx';
 import FamilyWeb from './views/FamilyWeb.jsx';
 import PeopleWeb from './views/PeopleWeb.jsx';
+import Remind from './views/Remind.jsx';
 
 // /patient: the patient's own section. They sign in with their patient code and a PIN the team set, and see everything
 // Memora holds about them: the vault, their portfolio, their data, and how Memora remembers. They can review what is waiting
 // for them; nothing else can be changed from here. The team can open it for any patient (/patient/<id>) to see what they see.
 
-const TABS = [['talk', 'Talk'], ['vault', 'Vault'], ['family', 'Family web'], ['people', 'People web'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
+const TABS = [['talk', 'Talk'], ['remind', 'Remind'], ['vault', 'Vault'], ['family', 'Family web'], ['people', 'People web'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
 
 function Portal({ pid, isTeam, onSignOut }) {
   const [tab, setTab] = useState('talk');
   const info = useAsync(() => api.get(`/api/patients/${pid}/profile`), [pid]);
   const name = info.data?.profile?.preferred_name || info.data?.patient?.name || '';
   const views = {
+    remind: <Remind pid={pid} canEdit={isTeam} />,
     talk: <VoiceDiary pid={pid} greet={false} demo={isTeam} />,
     vault: <Vault pid={pid} />,
     family: <FamilyWeb pid={pid} canAdd={isTeam} />,

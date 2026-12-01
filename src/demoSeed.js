@@ -33,7 +33,7 @@ export async function seedVoiceDemo(user) {
   }
   for (const label of ['Home', 'The garden', 'The temple']) await q('INSERT INTO places (patient_id, label) VALUES ($1,$2)', [id, label]);
   await q("INSERT INTO medicines (patient_id, name, dose, schedule) VALUES ($1,'Donepezil','5 mg','Evening')", [id]);
-  for (const text of ['Meera brought filter coffee on Sunday and they listened to old film songs together.', 'Sushila Bai sat with her in the garden and the jasmine was in flower.', 'Today I met a new person. His name is Rohan. He is my friend.', 'Rohan has a girlfriend named Meghana.']) {
+  for (const text of ['Meera brought filter coffee on Sunday and they listened to old film songs together.', 'Sushila Bai sat with her in the garden and the jasmine was in flower.', 'Today I met a new person. His name is Rohan. He is my friend.', 'Rohan has a girlfriend named Meghana.', 'I left my spectacles on the kitchen table.', 'Okay, just, just remember till, uh, 64th page I read.']) {
     await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now() - interval '2 days', $2, 'typed', 1)", [id, text]);
   }
   await q(`INSERT INTO patient_intake (patient_id, answers, step, updated_by) VALUES ($1,$2,0,$3)

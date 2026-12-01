@@ -9,6 +9,7 @@ import { engine } from '../memory/engine.js';
 import { answerQuestion } from '../ask.js';
 import { voiceEnabled, transcribe, speak, isQuestion, speakable, libraryVoices } from '../voice.js';
 import { ensureKnowledge } from '../knowledge.js';
+import { whereIs } from '../reminders.js';
 import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../supportive.js';
 
 const clipT = (t) => (String(t).length > 90 ? String(t).slice(0, 89) + '…' : String(t));
@@ -68,12 +69,17 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
 
   // Recall practice: if they are trying to remember someone, encourage and wait. Nudges follow the team's waiting time, never sooner.
   const rc = heard ? await recallTurn(id, heard) : null;
+  const loc = heard && !rc && !mismatch ? await whereIs(id, heard) : null;
 
   let kind = 'unclear'; let reply; let cited = null; let recall = null; const trace = [heard ? `Heard: "${clipT(heard)}"` : 'Heard nothing clear'];
   if (!heard) reply = 'I did not catch that. Could you say it again?';
   else if (rc) { kind = rc.kind; reply = rc.reply; recall = rc.recall; trace.push(...(rc.trace || [])); }
   else if (mismatch) { kind = 'comfort'; reply = comfortReply(mismatch); await tellCaregiver(careNote(mismatch)); trace.push(`Spoke of ${mismatch.name} as if still here: Memora goes along, states no loss, writes nothing down as fact`, 'A quiet note was written for the caregiver; the patient is not corrected'); }
-  else if (isQuestion(heard)) {
+  else if (loc) { // "where did I leave my glasses?": answered from what they said, or what the glasses saw
+    kind = 'where';
+    reply = loc.found ? loc.said : `I do not know where your ${loc.item} is yet. Tell me when you put it down and I will remember.`;
+    trace.push(loc.found ? `Asked where something is: found in the Remind tab (${loc.source_kind === 'glasses' ? 'seen by the glasses' : 'they said so'} ${loc.ago})` : `Asked where their ${loc.item} is: nothing noted about it yet`);
+  } else if (isQuestion(heard)) {
     kind = 'question';
     const out = await answerQuestion({ patientId: id, question: heard, supportive: true });
     cited = out.used || null;

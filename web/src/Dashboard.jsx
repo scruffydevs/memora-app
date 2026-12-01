@@ -12,15 +12,17 @@ import Logs from './views/Logs.jsx';
 import Privacy from './views/Privacy.jsx';
 import Review from './views/Review.jsx';
 import PeopleWeb from './views/PeopleWeb.jsx';
+import Remind from './views/Remind.jsx';
 import SafeZones, { AlertBar } from './views/SafeZones.jsx';
 
 // Caregivers read the patient file and log what they notice. The Memora team does the profiling (/admin).
 const TABS = [
-  ['overview', 'Overview'], ['review', 'Review'], ['peopleweb', 'People web'], ['zones', 'Safe zones'], ['portfolio', 'Portfolio'], ['watch', 'Watch'], ['live', 'Live'], ['arena', 'Log arena'], ['behaviour', 'Behaviour'], ['logs', 'Logs'],
+  ['overview', 'Overview'], ['review', 'Review'], ['remind', 'Remind'], ['peopleweb', 'People web'], ['zones', 'Safe zones'], ['portfolio', 'Portfolio'], ['watch', 'Watch'], ['live', 'Live'], ['arena', 'Log arena'], ['behaviour', 'Behaviour'], ['logs', 'Logs'],
   ['file', 'Patient file'], ['privacy', 'Privacy and access'],
 ];
+const RemindTab = ({ pid }) => <Remind pid={pid} canEdit />;
 const PeopleWebTab = ({ pid }) => <PeopleWeb pid={pid} />;
-const VIEWS = { overview: Overview, review: Review, peopleweb: PeopleWebTab, zones: SafeZones, portfolio: Portfolio, watch: Watch, live: Live, arena: Arena, behaviour: Behaviour, logs: Logs, file: PatientFile, privacy: Privacy };
+const VIEWS = { overview: Overview, review: Review, remind: RemindTab, peopleweb: PeopleWebTab, zones: SafeZones, portfolio: Portfolio, watch: Watch, live: Live, arena: Arena, behaviour: Behaviour, logs: Logs, file: PatientFile, privacy: Privacy };
 
 export default function Dashboard({ me, onSignOut, onConnectAnother, onMeChange }) {
   const [patients, setPatients] = useState(null);
