@@ -57,7 +57,7 @@ const CSP = [
   `img-src 'self' blob: data:${MAPS ? ' https://maps.gstatic.com https://maps.googleapis.com https://*.googleusercontent.com https://*.ggpht.com' : ''}`,
   "media-src 'self' blob: data:",
   `worker-src 'self' blob:`,
-  `script-src 'self'${MAPS ? ' https://maps.googleapis.com' : ''}`,
+  `script-src 'self' 'wasm-unsafe-eval'${MAPS ? ' https://maps.googleapis.com' : ''}`,
   `style-src 'self' 'unsafe-inline'${MAPS ? ' https://fonts.googleapis.com' : ''}`,
   `font-src 'self'${MAPS ? ' https://fonts.gstatic.com' : ''}`,
   `connect-src 'self'${MAPS ? ' https://maps.googleapis.com https://places.googleapis.com' : ''}`,
