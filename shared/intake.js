@@ -159,6 +159,7 @@ export const CARDS = [
     fields: [
       { key: 'caregiver_view', label: 'Connected carers can read their patient file and portfolio', type: 'toggle', default: true },
       { key: 'wearables', label: 'Allow watch and phone health data (sleep, steps, heart rate)', type: 'toggle', help: 'Switching this off later deletes that data.' },
+      { key: 'camera', label: 'Allow the live camera view (it can recognise people they know, as a stand-in for smart glasses)', type: 'toggle', help: 'Pictures from the camera are compared with the stored photos of people who agreed, by an AI model, and are never kept. Only sample or agreed data in this prototype.' },
       { key: 'voice', label: 'Allow the voice diary (speaking to Memora and hearing it answer)', type: 'toggle', help: 'Their voice and the spoken reply are sent to a speech service to be turned into words and back. Only sample or agreed data in this prototype.' },
     ],
   },

@@ -37,7 +37,7 @@ export async function seedVoiceDemo(user) {
     await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now() - interval '2 days', $2, 'typed', 1)", [id, text]);
   }
   await q(`INSERT INTO patient_intake (patient_id, answers, step, updated_by) VALUES ($1,$2,0,$3)
-           ON CONFLICT (patient_id) DO UPDATE SET answers=EXCLUDED.answers`, [id, JSON.stringify({ 'about.name': 'Lakshmi Devi', 'consent.voice': true, 'consent.caregiver_view': true }), user.name]);
+           ON CONFLICT (patient_id) DO UPDATE SET answers=EXCLUDED.answers`, [id, JSON.stringify({ 'about.name': 'Lakshmi Devi', 'consent.voice': true, 'consent.camera': true, 'consent.caregiver_view': true }), user.name]);
   await saveSettings(id, { enabled: true, wait_seconds: 6, max_levels: 4, daily_limit: 10 }, user.name);
   const hash = await hashPassword(DEMO_PIN);
   await q(`INSERT INTO users (email, name, password_hash, role, patient_id, pin_set_at) VALUES ($1,$2,$3,'patient',$4, now())`, [`${code.toLowerCase()}@patients.invalid`, p.name, hash, id]);

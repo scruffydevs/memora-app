@@ -117,6 +117,25 @@ export async function nudgeNow(id, { asked = false } = {}) {
   return { ok: true, level, done: last, reply, wait_seconds: set.wait_seconds };
 }
 
+// Someone the patient knows has come into view (the camera, standing in for the glasses). Memora says nothing: it lets the patient try to
+// place them. If they do not, and the team's waiting time passes, the usual gentle nudges follow. A person who has passed away, a person
+// seen a moment ago, or a switched-off setting starts nothing.
+export async function startRecallFor(id, contactId) {
+  const set = await getSettings(id);
+  if (!set.enabled) return { started: false, reason: 'off' };
+  const c = (await q('SELECT id, name, relationship, designation, circle, mention FROM contacts WHERE id=$1 AND patient_id=$2', [contactId, id])).rows[0];
+  if (!c) return { started: false, reason: 'unknown_person' };
+  const all = (await q('SELECT id, name, relationship FROM contacts WHERE patient_id=$1', [id])).rows;
+  if (parseRelation(c.relationship || '', all, c.id).passed) return { started: false, reason: 'passed', contact: c };
+  const open = await openSession(id);
+  if (open && open.target_contact_id === c.id) return { started: false, reason: 'already', contact: c, wait_seconds: set.wait_seconds };
+  if (open) await finish(open, false, 'someone else came into view');
+  const recent = (await q("SELECT 1 FROM recall_sessions WHERE patient_id=$1 AND target_contact_id=$2 AND ended_at > now() - interval '10 minutes' LIMIT 1", [id, c.id])).rows[0];
+  if (recent) return { started: false, reason: 'recent', contact: c };
+  await q('INSERT INTO recall_sessions (patient_id, target_contact_id) VALUES ($1,$2)', [id, c.id]);
+  return { started: true, contact: c, wait_seconds: set.wait_seconds };
+}
+
 // One spoken turn, seen through recall practice. Returns null when it has nothing to do with recall.
 export async function recallTurn(id, heard) {
   const set = await getSettings(id);

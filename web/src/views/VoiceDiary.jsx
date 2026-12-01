@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
 import VoiceSettings from './VoiceSettings.jsx';
+import LiveView from './LiveView.jsx';
 
 // The patient's Voice Diary: one big button. Tap, speak, and Memora answers out loud from what it knows, or writes down
 // what you said. Recording stops by itself when you stop talking. Nothing else on the screen needs touching.
@@ -60,6 +61,9 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
   }
 
   const note = (lines) => { if (demo && lines?.length) setSteps((s) => [{ at: new Date().toLocaleTimeString(), lines }, ...s].slice(0, 8)); };
+
+  // Someone the patient knows came into view (camera or, in the demo, pretended). Memora says nothing; the waiting time starts.
+  const seen = (out) => { note(out.trace); if (out.recall?.started && out.recall.wait_seconds) scheduleNudge(out.recall.wait_seconds + 1); };
 
   // Say a reply: the recorded voice when there is one; in demo mode with no speech service, the device's own voice.
   async function speak(out) {
@@ -183,6 +187,7 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
     return (
       <div className="max-w-xl mx-auto">
         {main}
+        <div className="pb-4"><LiveView pid={pid} onSeen={seen} /></div>
         <div className="pb-8 text-center">
           <button type="button" className="min-h-[48px] px-5 text-lg font-semibold text-terra hover:underline" onClick={() => setTuning((v) => !v)}>{tuning ? 'Close' : 'Change the voice'}</button>
           {tuning && <Card className="p-5 mt-3 text-left"><VoiceSettings pid={pid} compact /></Card>}
@@ -205,6 +210,7 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
             {SCRIPT.map(([label, line]) => <button key={label} type="button" title={line} onClick={() => sendText(line)} className="rounded-full border border-line bg-sand px-3 py-1 text-sm font-semibold text-muted hover:text-ink">{label}</button>)}
           </div>
         </Card>
+        <div className="mt-4"><LiveView pid={pid} demo onSeen={seen} /></div>
       </div>
       <Card className="p-5 space-y-4 lg:sticky lg:top-4">
         <div className="flex items-center gap-2"><p className="font-display text-xl font-bold mr-auto">Behind the scenes</p><Chip tone="gold">Team view</Chip></div>

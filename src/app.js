@@ -20,6 +20,7 @@ import onboarding from './routes/onboarding.js';
 import graph from './routes/graph.js';
 import family from './routes/family.js';
 import voice from './routes/voice.js';
+import vision from './routes/vision.js';
 import knowledge from './routes/knowledge.js';
 import patientActivity from './routes/activity.js';
 
@@ -105,6 +106,7 @@ export function createApp() {
   api.use(graph);
   api.use(family);
   api.use(voice);
+  api.use(vision);
   api.use(knowledge);
   api.use(patientActivity);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));

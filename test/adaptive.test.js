@@ -675,3 +675,55 @@ test('the caregiver review queue: sources and an automatic check, fix the wordin
   assert.equal((await q('SELECT text FROM memories WHERE id=$1', [c.id])).rows[0].text, 'The patient met a friend named Shakti today');
   assert.equal((await bob('GET', url('/memories/candidates'))).status, 403, 'a caregiver who is not connected sees nothing');
 });
+
+test('live camera view: someone the patient knows comes into view and recall practice starts quietly; consent, references and the passed-away are respected', async () => {
+  const { _setVisionModelForTests } = await import('../src/vision.js');
+  const { encrypt } = await import('../src/crypto.js');
+  process.env.PHOTO_ENC_KEY = 'ab'.repeat(32);
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true, 'consent.voice': true } });
+  const person = (await q("INSERT INTO contacts (patient_id, name, relationship, mention, circle, consent_noted) VALUES ($1,'Lakshmana Rao','Neighbour','Plays chess in the park','other', TRUE) RETURNING id", [P.id])).rows[0];
+  const late = (await q("INSERT INTO contacts (patient_id, name, relationship, circle, consent_noted) VALUES ($1,'Old Friend','Friend, late','other', TRUE) RETURNING id", [P.id])).rows[0];
+  const enc = encrypt(Buffer.from('fake jpeg bytes'));
+  await q("INSERT INTO photos (patient_id, contact_id, label, mime, iv, data) VALUES ($1,$2,'x','image/jpeg',$3,$4)", [P.id, person.id, enc.iv, enc.data]);
+  const look = (c, body, id = P.id) => c('POST', url('/vision/seen', id), body);
+  const frame = `data:image/jpeg;base64,${Buffer.from('frame').toString('base64')}`;
+  await admin('PUT', url('/recall-settings'), { enabled: true, wait_seconds: 20, max_levels: 3 });
+  await q('DELETE FROM recall_sessions WHERE patient_id=$1', [P.id]);
+
+  // the team can pretend someone walked in (the demo); the camera path needs the AI service and reference photos
+  const sim = (await look(admin, { simulate_contact_id: person.id })).json;
+  assert.equal(sim.recognised, true); assert.equal(sim.recall.started, true); assert.equal(sim.recall.wait_seconds, 20); assert.equal(sim.simulated, true);
+  assert.ok(sim.trace.some((t) => /Lakshmana Rao is in view: Memora says nothing/.test(t)));
+  assert.equal((await look(admin, { simulate_contact_id: person.id })).json.recall.started, false, 'already waiting: nothing starts twice');
+  assert.equal((await admin('POST', url('/voice/nudge'))).status, 409, 'the nudge still waits for the team-set time');
+  // saying the name ends it with praise
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  const { _setVoiceForTests } = await import('../src/voice.js'); _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3') });
+  const praise = (await admin('POST', url('/voice/turn'), { text: 'Oh it is Lakshmana!' })).json;
+  assert.equal(praise.kind, 'recalled');
+  assert.equal((await look(admin, { simulate_contact_id: person.id })).json.recall.started, false, 'seen a moment ago: not started again');
+  assert.equal((await look(admin, { simulate_contact_id: late.id })).json.recall.active, false, 'a person who has passed away starts nothing');
+  assert.equal((await alice('POST', url('/vision/seen'), { simulate_contact_id: person.id })).status, 403, 'only the signed-in patient or the team');
+
+  // the camera path: only with the AI service, a frame, and a confident match with someone who agreed
+  await q('DELETE FROM recall_sessions WHERE patient_id=$1', [P.id]);
+  assert.equal((await look(admin, { frame })).status, 503, 'no AI service, no camera recognition');
+  process.env.OPENROUTER_API_KEY = 'test-key'; delete process.env.PORTFOLIO_AI;
+  assert.equal((await look(admin, { frame: 'not a frame' })).status, 400);
+  let seen;
+  _setVisionModelForTests(async (m) => { seen = m; return JSON.stringify({ match: person.id, confidence: 0.9 }); });
+  const cam = (await look(admin, { frame })).json;
+  assert.equal(cam.recognised, true); assert.equal(cam.recall.started, true);
+  assert.ok(JSON.stringify(seen).includes(`Person ${person.id}`) && !JSON.stringify(seen).includes('Lakshmana'), 'the model sees numbers, never names');
+  await q('DELETE FROM recall_sessions WHERE patient_id=$1', [P.id]);
+  _setVisionModelForTests(async () => JSON.stringify({ match: person.id, confidence: 0.4 }));
+  assert.equal((await look(admin, { frame })).json.recognised, false, 'a doubtful match is not used');
+  _setVisionModelForTests(async () => JSON.stringify({ match: 999999, confidence: 0.99 }));
+  assert.equal((await look(admin, { frame })).json.recognised, false, 'someone who is not enrolled is not used');
+  assert.ok((await q("SELECT COUNT(*)::int AS n FROM receipts WHERE patient_id=$1 AND question LIKE 'Live camera view%'", [P.id])).rows[0].n >= 3, 'every look leaves a receipt');
+
+  // no camera agreement: nothing
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': false } });
+  assert.equal((await look(admin, { simulate_contact_id: person.id })).status, 403);
+  _setVisionModelForTests(); _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY; process.env.OPENROUTER_API_KEY = ''; process.env.PORTFOLIO_AI = 'off';
+});
