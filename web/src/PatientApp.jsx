@@ -20,11 +20,11 @@ import FamilyWeb from './views/FamilyWeb.jsx';
 const TABS = [['talk', 'Talk'], ['vault', 'Vault'], ['family', 'Family web'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
 
 function Portal({ pid, isTeam, onSignOut }) {
-  const [tab, setTab] = useState(isTeam ? 'vault' : 'talk');
+  const [tab, setTab] = useState('talk');
   const info = useAsync(() => api.get(`/api/patients/${pid}/profile`), [pid]);
   const name = info.data?.profile?.preferred_name || info.data?.patient?.name || '';
   const views = {
-    talk: <VoiceDiary pid={pid} greet={false} />,
+    talk: <VoiceDiary pid={pid} greet={false} demo={isTeam} />,
     vault: <Vault pid={pid} />,
     family: <FamilyWeb pid={pid} canAdd={isTeam} />,
     portfolio: <Portfolio pid={pid} admin={false} />,

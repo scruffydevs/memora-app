@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { q } from '../db.js';
 import { wrap, str } from '../util.js';
+import { seedVoiceDemo } from '../demoSeed.js';
 import { newCode, codeHash, newPatientCode, hashPassword, validPassword, audit } from '../auth.js';
 
 const r = Router(); // mounted behind requireAdmin
@@ -44,6 +45,9 @@ r.post('/patients/:id/delete', wrap(async (req, res) => {
   await audit(req.user.id, 'patient_deleted', null, p.patient_code);
   res.status(204).end();
 }));
+
+// The demo patient for the live video: reset to a clean, believable sample person each time. Sample data only.
+r.post('/demo/voice', wrap(async (req, res) => res.status(201).json(await seedVoiceDemo(req.user))));
 
 // One-time connection code. Shown once, stored only as a hash, valid for 7 days.
 r.post('/patients/:id/codes', wrap(async (req, res) => {

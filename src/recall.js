@@ -7,7 +7,6 @@
 //   - the caregiver sees how each practice went (a care log note), so progress can be followed
 import { q } from './db.js';
 import { buildFamily } from '../shared/family.js';
-import { matchSeeds } from '../web/src/familyWeb.js';
 import { withFacts } from './people.js';
 import { parseRelation } from '../shared/family.js';
 
@@ -15,6 +14,9 @@ export const DEFAULTS = { enabled: true, wait_seconds: 12, max_levels: 3, daily_
 const STALE_MS = 10 * 60 * 1000;
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Words that say little about who someone is: these are left out when matching a description.
+const COMMON = new Set('the and for with from that this about tell her his she him they them their has have had any all can could would should our your you not who what when where which how does did was were are know knew name called lady man woman person remember forgot think here there just like really very'.split(' '));
+const tokens = (t) => [...new Set((String(t || '').toLowerCase().match(/[a-z]{3,}/g) || []).filter((w) => !COMMON.has(w)).map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)))];
 const firstName = (name) => String(name).split(/\s+/).find((p) => p.length > 2 && !/^(dr|mr|mrs|ms)\.?$/i.test(p)) || String(name);
 
 // Is what they said an attempt to remember someone?
@@ -45,9 +47,13 @@ async function findTarget(id, heard) {
   if (!patient || !contacts.length) return null;
   const fam = buildFamily({ patient, contacts, places: [], likes: [], calming: [], memories: [], entries: [] });
   const people = withFacts(fam.people.filter((p) => p.contactId != null), contacts);
-  const seeds = matchSeeds(heard, people).filter((s) => s.score < 1).sort((a, b) => b.score - a.score); // a name already said is not something to look for
-  const top = seeds[0]; if (!top) return null;
-  const node = people.find((p) => p.id === top.id);
+  // Who fits the description best? Count how many of the words they used appear in what is known about each person
+  // (relationship, designation, the note). A tie means we cannot tell, so no one is guessed.
+  const want = tokens(heard);
+  const scored = people.map((p) => { const have = new Set(tokens([p.relation, p.designation, ...(p.facts || [])].join(' '))); return { p, hits: want.filter((w) => have.has(w)).length }; })
+    .filter((x) => x.hits > 0).sort((x, y) => y.hits - x.hits);
+  if (!scored.length || (scored[1] && scored[1].hits === scored[0].hits)) return null;
+  const node = scored[0].p;
   const c = contacts.find((x) => x.id === node.contactId);
   if (parseRelation(c.relationship || '', contacts, c.id).passed) return null; // a person who has passed away is not a recall exercise
   return c;
@@ -119,15 +125,15 @@ export async function recallTurn(id, heard) {
   if (s) {
     const c = await contactOf(s);
     if (c && new RegExp(`\\b(${[c.name, firstName(c.name)].map(esc).join('|')})\\b`, 'i').test(heard)) {
-      await finish(s, true); return { kind: 'recalled', reply: `Yes, that is ${c.name}. Well done, you remembered.`, recall: { active: false } };
+      await finish(s, true); return { kind: 'recalled', reply: `Yes, that is ${c.name}. Well done, you remembered.`, recall: { active: false }, trace: [`They said the name themselves (${c.name}): practice ended with praise${s.level ? ' after ' + s.level + ' nudge' + (s.level === 1 ? '' : 's') : ', with no nudge needed'}`, 'A note was written for the caregiver'] };
     }
-    if (isHelpRequest(heard)) { const n = await nudgeNow(id, { asked: true }); if (n.ok) return { kind: 'nudge', reply: n.reply, recall: { active: !n.done, wait_seconds: set.wait_seconds } }; }
+    if (isHelpRequest(heard)) { const n = await nudgeNow(id, { asked: true }); if (n.ok) return { kind: 'nudge', reply: n.reply, recall: { active: !n.done, wait_seconds: set.wait_seconds }, trace: [`They asked for help, so no waiting: nudge level ${n.level ?? '-'} of ${set.max_levels}`] }; }
     await q('UPDATE recall_sessions SET touched_at=now() WHERE id=$1', [s.id]);
-    return { kind: 'recall', reply: 'Take your time. You are doing well.', recall: { active: true, wait_seconds: set.wait_seconds } };
+    return { kind: 'recall', reply: 'Take your time. You are doing well.', recall: { active: true, wait_seconds: set.wait_seconds }, trace: [`Still trying: waiting, nothing given away (nudge only after ${set.wait_seconds}s of quiet)`] };
   }
   if (!isRecallAttempt(heard)) return null;
   const target = await findTarget(id, heard);
-  if (!target) return { kind: 'recall', reply: 'Take your time. Tell me what you remember about them.', recall: { active: false } }; // no one to look for, so nothing to nudge toward
+  if (!target) return { kind: 'recall', reply: 'Take your time. Tell me what you remember about them.', recall: { active: false }, trace: ['Trying to remember someone, but no one in the family matches the description: encouraging only'] }; // no one to look for, so nothing to nudge toward
   await q('INSERT INTO recall_sessions (patient_id, target_contact_id) VALUES ($1,$2)', [id, target.id]);
-  return { kind: 'recall', reply: 'Take your time. There is no hurry. I think you will get it.', recall: { active: true, wait_seconds: set.wait_seconds } };
+  return { kind: 'recall', reply: 'Take your time. There is no hurry. I think you will get it.', recall: { active: true, wait_seconds: set.wait_seconds }, trace: [`Trying to remember someone: matched ${target.name} from the description (the patient is not told)`, `Encouraging and waiting: no nudge before ${set.wait_seconds}s, then up to ${set.max_levels} gentle levels`] };
 }

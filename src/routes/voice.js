@@ -10,6 +10,7 @@ import { voiceEnabled, transcribe, speak, isQuestion, speakable } from '../voice
 import { ensureKnowledge } from '../knowledge.js';
 import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../supportive.js';
 
+const clipT = (t) => (String(t).length > 90 ? String(t).slice(0, 89) + '…' : String(t));
 const r = Router(); // a patient reaches only their own record (guardPatient on /patients/:id)
 const AUDIO = /^data:(audio\/[a-z0-9.+-]+)(?:;codecs=[a-z0-9.,+-]+)?;base64,([A-Za-z0-9+/=]+)$/i;
 
@@ -35,14 +36,15 @@ r.get('/patients/:id/voice/status', requireTeamOrPatient, wrap(async (req, res) 
   const p = (await q('SELECT id FROM patients WHERE id=$1', [id])).rows[0];
   if (!p) return res.status(404).json({ error: 'not_found' });
   const name = (await q('SELECT preferred_name FROM patient_profiles WHERE patient_id=$1', [id])).rows[0]?.preferred_name || null;
-  res.json({ available: voiceEnabled(), consent: await consented(id), name });
+  res.json({ available: voiceEnabled(), consent: await consented(id), name, team_text: req.user.role === 'admin' });
 }));
 
 // One spoken turn: hear it, then either answer it from what Memora knows or write it in the diary, and say the reply aloud.
 // Body: { audio: "data:audio/webm;base64,..." } (or { text } where there is no microphone).
 r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voice|${req.user.id}`, { max: 30, windowMs: 60 * 1000 }), wrap(async (req, res) => {
   const id = Number(req.params.id);
-  if (!voiceEnabled()) return res.status(503).json({ error: 'voice_not_available' });
+  const textOnly = !voiceEnabled() && req.user.role === 'admin' && typeof req.body?.text === 'string'; // the team can run the demo by typing when speech is unavailable
+  if (!voiceEnabled() && !textOnly) return res.status(503).json({ error: 'voice_not_available' });
   if (!(await consented(id))) return res.status(403).json({ error: 'voice_consent_required' });
 
   let heard = '';
@@ -66,16 +68,17 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
   // Recall practice: if they are trying to remember someone, encourage and wait. Nudges follow the team's waiting time, never sooner.
   const rc = heard ? await recallTurn(id, heard) : null;
 
-  let kind = 'unclear'; let reply; let cited = null; let recall = null;
+  let kind = 'unclear'; let reply; let cited = null; let recall = null; const trace = [heard ? `Heard: "${clipT(heard)}"` : 'Heard nothing clear'];
   if (!heard) reply = 'I did not catch that. Could you say it again?';
-  else if (rc) { kind = rc.kind; reply = rc.reply; recall = rc.recall; }
-  else if (mismatch) { kind = 'comfort'; reply = comfortReply(mismatch); await tellCaregiver(careNote(mismatch)); }
+  else if (rc) { kind = rc.kind; reply = rc.reply; recall = rc.recall; trace.push(...(rc.trace || [])); }
+  else if (mismatch) { kind = 'comfort'; reply = comfortReply(mismatch); await tellCaregiver(careNote(mismatch)); trace.push(`Spoke of ${mismatch.name} as if still here: Memora goes along, states no loss, writes nothing down as fact`, 'A quiet note was written for the caregiver; the patient is not corrected'); }
   else if (isQuestion(heard)) {
     kind = 'question';
     const out = await answerQuestion({ patientId: id, question: heard, supportive: true });
     cited = out.used || null;
+    trace.push(`A question: answered from ${cited?.memories?.length || 0} memories, ${cited?.people?.length || 0} people and ${cited?.entries?.length || 0} diary lines (Tier 0 never used; names masked before the model)`);
     reply = out.answer && !/^I don.?t know/i.test(out.answer) ? speakable(out.answer) : 'I am not sure about that yet. I will ask your family to tell me more.';
-    if (!scrub(reply).ok) { reply = comfortReply(null); await tellCaregiver(careNote(null, 'held_back')); } // never let a correction reach their ears
+    if (!scrub(reply).ok) { reply = comfortReply(null); await tellCaregiver(careNote(null, 'held_back')); trace.push('The reply could have sounded like a correction: held back and replaced with a kind one'); } else trace.push('Reply checked: nothing that corrects, denies or upsets'); // never let a correction reach their ears
   } else { // something they want remembered: it goes in the diary as their own words, and waits for a caregiver to confirm what is learned from it
     kind = 'note';
     const row = (await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now(), $2, 'voice', 1) RETURNING id", [id, heard])).rows[0];
@@ -87,25 +90,27 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
     }
     void engine.onEntrySaved(row.id, 'patient');
     reply = 'Thank you. I have written that down.';
+    trace.push('Something to remember: written in the diary as their own words; a caregiver confirms what is learned from it');
   }
 
-  const audio = await say(id, reply, audioBytes);
+  const audio = textOnly ? null : await say(id, reply, audioBytes);
   record('voice', id, kind === 'recall' || kind === 'nudge' || kind === 'recalled' ? 'Recall practice: a spoken turn' : kind === 'comfort' ? 'A spoken turn was answered with comfort; the caregiver was told' : kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
   void ensureKnowledge(id).catch(() => {}); // what was just said may have changed what Memora knows
-  res.json({ heard, kind, reply, audio, cited, recall });
+  res.json({ heard, kind, reply, audio, cited, recall, ...(req.user.role === 'admin' ? { trace } : {}) });
 }));
 
 // A nudge the phone asks for once the waiting time has passed with no answer. The server holds the clock and the rules,
 // so a phone that asks too early gets nothing: Memora never nudges before the team's waiting time.
 r.post('/patients/:id/voice/nudge', requireTeamOrPatient, rateLimit((req) => `nudge|${req.user.id}`, { max: 20, windowMs: 60 * 1000 }), wrap(async (req, res) => {
   const id = Number(req.params.id);
-  if (!voiceEnabled()) return res.status(503).json({ error: 'voice_not_available' });
+  const textOnly = !voiceEnabled() && req.user.role === 'admin';
+  if (!voiceEnabled() && !textOnly) return res.status(503).json({ error: 'voice_not_available' });
   if (!(await consented(id))) return res.status(403).json({ error: 'voice_consent_required' });
   const n = await nudgeNow(id);
   if (!n.ok) return res.status(n.error === 'too_soon' ? 409 : 404).json({ error: n.error, remaining: n.remaining ?? null });
-  const audio = await say(id, n.reply, 0);
+  const audio = textOnly ? null : await say(id, n.reply, 0);
   record('voice', id, 'Recall practice: a gentle nudge was given after the waiting time');
-  res.json({ kind: 'nudge', reply: n.reply, audio, recall: { active: !n.done, wait_seconds: n.wait_seconds ?? null } });
+  res.json({ kind: 'nudge', reply: n.reply, audio, recall: { active: !n.done, wait_seconds: n.wait_seconds ?? null }, ...(req.user.role === 'admin' ? { trace: [`The waiting time passed with no answer: nudge level ${n.level ?? '-'} given${n.done ? ' (the last allowed)' : ''}`] } : {}) });
 }));
 
 // What the team has set for recall practice. The team changes it; the patient and the team can read it.

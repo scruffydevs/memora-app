@@ -74,6 +74,7 @@ function Patients() {
   const [f, setF] = useState({ name: '', preferred_name: '', language: '', age_band: '' });
   const [err, setErr] = useState('');
   const [made, setMade] = useState(null);
+  const [demo, setDemo] = useState(null); const [demoErr, setDemoErr] = useState('');
   const set = (k, v) => setF((s) => ({ ...s, [k]: v }));
   const create = async () => {
     setErr(''); setMade(null);
@@ -91,6 +92,14 @@ function Patients() {
         {err && <div className="mt-4"><Notice tone="terra">{err}</Notice></div>}
         {made && <div className="mt-4"><Notice tone="sage"><b>{made.name}</b> created with patient code <b className="font-mono">{made.patient_code}</b>. Next: open the patient file to complete the profile, then generate a connection code for their caregiver.</Notice></div>}
         <Btn className="mt-4" onClick={create}>Start onboarding</Btn>
+      </Card>
+      <Card className="p-6">
+        <H2 hint="For the live video. Makes a clean sample patient (Lakshmi Devi) with a family, a carer, a neighbour, places and voice switched on. Press it again to start over. Sample data only.">Live demo</H2>
+        {demoErr && <div className="mb-3"><Notice tone="terra">{demoErr}</Notice></div>}
+        {demo && <div className="mb-3"><Notice tone="sage">Demo patient ready. Patient code <b className="font-mono">{demo.patient_code}</b>, PIN <b className="font-mono">{demo.pin}</b> (to sign in as the patient on a phone).</Notice></div>}
+        <div className="flex flex-wrap gap-2">
+          <Btn onClick={async () => { setDemoErr(''); try { const d = await api.post('/api/admin/demo/voice'); setDemo(d); reload(); navigate(`/patient/${d.id}`); } catch (e) { setDemoErr(e.message); } }}>Set up the demo and open it</Btn>
+        </div>
       </Card>
       {loading ? <p className="text-muted">Loading…</p> : error ? <Notice tone="terra">{error.message}</Notice> : !data.length ? <Card className="p-8 text-center text-muted">No patient accounts yet.</Card> : (
         <div className="grid gap-5 lg:grid-cols-2">{data.map((p) => <PatientRow key={p.id} p={p} reload={reload} />)}</div>

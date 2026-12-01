@@ -407,7 +407,7 @@ test('voice diary: needs the key and the patient agreeing, answers a question, w
   const turn = (client, body, id = P.id) => client('POST', url('/voice/turn', id), body);
 
   delete process.env.ELEVENLABS_API_KEY;
-  assert.equal((await turn(admin, { text: 'hello' })).status, 503, 'no key, no voice');
+  assert.equal((await turn(admin, { audio: 'data:audio/webm;base64,AAAA' })).status, 503, 'no key, no voice (the team can still type to run a demo)');
   process.env.ELEVENLABS_API_KEY = 'test-key';
   assert.equal((await admin('GET', url('/voice/status'))).json.available, true);
   assert.equal((await turn(admin, { text: 'hello' })).status, 403, 'the patient has not agreed yet');
@@ -568,4 +568,35 @@ test('recall practice: Memora waits and encourages, nudges only after the team\'
   assert.notEqual(off.kind, 'recall');
   await admin('PUT', url('/recall-settings'), { enabled: true });
   _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY; void lakshmi;
+});
+
+test('the live demo: one click makes a clean demo patient, and the scripted story plays through by typing, with a trace for the team', async () => {
+  delete process.env.ELEVENLABS_API_KEY; // no speech service needed: the team can run the demo by typing
+  const first = (await admin('POST', '/api/admin/demo/voice')).json;
+  assert.match(first.patient_code, /^MP-/); assert.equal(first.pin, '246810');
+  const again = (await admin('POST', '/api/admin/demo/voice')).json;
+  assert.notEqual(again.id, first.id, 'resetting makes a fresh patient');
+  assert.equal((await q('SELECT COUNT(*)::int AS n FROM patients WHERE is_demo AND name=$1', ['Lakshmi Devi'])).rows[0].n, 1, 'only one demo patient at a time');
+  assert.equal((await alice('POST', '/api/admin/demo/voice')).status, 403);
+
+  const id = again.id; const say = async (text) => (await admin('POST', `/api/patients/${id}/voice/turn`, { text })).json;
+  const status = (await admin('GET', `/api/patients/${id}/voice/status`)).json;
+  assert.deepEqual([status.available, status.consent, status.team_text], [false, true, true]);
+  const fam = (await admin('GET', `/api/patients/${id}/family-web`)).json;
+  assert.ok(fam.people.find((p) => p.label === 'Aarav').gen === 2 && fam.people.find((p) => p.label === 'Sunita').designation === 'Morning carer, 8 to 2');
+
+  // 1 a question, answered from what Memora knows (no model here, so it says so gently)  2 trying to remember  3 supportive
+  const t1 = await say('I know that lady who brings jasmine on Fridays, what is her name?');
+  assert.equal(t1.kind, 'recall'); assert.equal(t1.recall.wait_seconds, 6); assert.ok(t1.trace.some((x) => /Sushila Bai/.test(x)) && !/Sushila/.test(t1.reply));
+  assert.equal((await admin('POST', `/api/patients/${id}/voice/nudge`)).status, 409, 'too soon, even for the team');
+  const hint = await say('Please give me a hint'); assert.equal(hint.kind, 'nudge');
+  const praise = await say('It is Sushila'); assert.equal(praise.kind, 'recalled'); assert.match(praise.reply, /Well done/);
+  const comfort = await say('When is Raghav coming home today?'); assert.equal(comfort.kind, 'comfort');
+  assert.ok(!/passed|died|dead|no longer/i.test(comfort.reply) && comfort.trace.some((x) => /caregiver/i.test(x)));
+  const logs = (await q("SELECT text FROM care_logs WHERE patient_id=$1 AND logged_by='Voice diary' ORDER BY id", [id])).rows.map((r) => r.text);
+  assert.ok(logs.some((t) => /remembered Sushila Bai/.test(t)) && logs.some((t) => /Raghav Rao/.test(t)));
+  // a patient has no trace, and the key-less path is the team's only
+  const pat = client(); resetRateLimits();
+  assert.equal((await pat('POST', '/api/auth/patient-login', { code: again.patient_code, pin: '246810' })).status, 200);
+  assert.equal((await pat('POST', `/api/patients/${id}/voice/turn`, { text: 'hello' })).status, 503, 'a patient needs the speech service');
 });
