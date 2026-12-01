@@ -6,6 +6,7 @@ import { record } from '../activity.js';
 import { engine } from '../memory/engine.js';
 import { answerQuestion } from '../ask.js';
 import { voiceEnabled, transcribe, speak, isQuestion, speakable } from '../voice.js';
+import { ensureKnowledge } from '../knowledge.js';
 import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../supportive.js';
 
 const r = Router(); // a patient reaches only their own record (guardPatient on /patients/:id)
@@ -79,6 +80,7 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
     [id, 'Voice diary turn', 0, 'elevenlabs (synthetic or volunteer data only)',
       `${audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
   record('voice', id, kind === 'comfort' ? 'A spoken turn was answered with comfort; the caregiver was told' : kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
+  void ensureKnowledge(id).catch(() => {}); // what was just said may have changed what Memora knows
   res.json({ heard, kind, reply, audio, cited });
 }));
 

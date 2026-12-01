@@ -475,3 +475,39 @@ test('always supportive: a passed-away person is never denied, corrections are s
   assert.ok(sentMessages[0].content.includes('Never correct'), 'the supportive rules are in the prompt');
   assert.ok(res.used.people.length === 1 && !/IDK|don't know/i.test(res.answer), 'a person citation is accepted');
 });
+
+test('the knowledge store builds itself, rebuilds only when sources change, links people and memories, and never holds Tier 0', async () => {
+  const { ensureKnowledge, readKnowledge } = await import('../src/knowledge.js');
+  const first = (await admin('GET', url('/knowledge'))).json;
+  assert.equal(first.state.builds >= 1, true);
+  const by = (k) => first.nodes.find((n) => n.key === k);
+  assert.equal(by('patient').kind, 'patient');
+  assert.ok(by(`person:${meera.id}`), 'a person from the people records');
+  assert.ok(first.edges.some((e) => e.source === 'patient' && e.target === `person:${meera.id}` || e.target === 'patient' && e.source === `person:${meera.id}`), 'the patient is linked to the person');
+  assert.ok(first.nodes.some((n) => n.kind === 'place' || n.kind === 'theme' || n.kind === 'medicine'), 'the patient file fills places, themes or medicines');
+  assert.ok(first.edges.every((e) => first.nodes.some((n) => n.key === e.source) && first.nodes.some((n) => n.key === e.target)), 'every link joins two nodes');
+
+  // nothing changed: nothing rebuilt
+  const again = await ensureKnowledge(P.id);
+  assert.equal(again.rebuilt, false);
+
+  // a new person and a new memory about them: the store grows by itself
+  const c = (await q("INSERT INTO contacts (patient_id, name, relationship, designation, circle) VALUES ($1,'Kamala','Home carer','Day carer','carer') RETURNING id", [P.id])).rows[0];
+  await engine.add({ patient: P.id, patientId: P.id, kind: 'relationship', predicate: 'relationship', text: 'Kamala comes at nine and makes the tea', tier: 1, reason: 'test', subjectType: 'contact', subjectId: c.id }, 'Test');
+  const grown = (await admin('GET', url('/knowledge'))).json;
+  assert.equal(grown.rebuilt, true);
+  const person = grown.nodes.find((n) => n.key === `person:${c.id}`);
+  assert.equal(person.attrs.designation, 'Day carer');
+  const mem = grown.nodes.find((n) => n.kind === 'memory' && /Kamala comes/.test(n.label));
+  assert.ok(mem && grown.edges.some((e) => e.source === mem.key && e.target === person.key && e.type === 'about'), 'a memory is linked to the person it is about');
+
+  // Tier 0 never enters the store
+  await engine.add({ patientId: P.id, kind: 'fact', predicate: 'secret', text: 'Private worry that must stay Tier Zero', tier: 0, reason: 'test' }, 'Test');
+  const after = (await admin('GET', url('/knowledge'))).json;
+  assert.ok(!after.nodes.some((n) => /Private worry/.test(n.label)), 'Tier 0 is not copied into the derived store');
+
+  // access: team and the patient's own record only
+  assert.equal((await alice('GET', url('/knowledge'))).status, 403);
+  assert.equal((await admin('GET', '/api/patients/99999/knowledge')).status, 404);
+  const copy = await readKnowledge(P.id); assert.equal(copy.nodes.length, after.nodes.length);
+});
