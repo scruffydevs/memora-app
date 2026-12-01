@@ -6,7 +6,7 @@ import VoiceDiary from './views/VoiceDiary.jsx';
 import { Btn, Card } from './ui.jsx';
 
 // The Android app is the patient's voice agent and nothing else: sign in with the patient code and PIN, then one big button to talk to
-// Memora (the Voice Diary, with recall help, a supportive voice and the choice of voice). Everything else is on the website.
+// Memora (the Voice Diary, with recall help, a supportive voice, the choice of voice and the live camera view). Everything else is on the website.
 export default function PatientVoiceApp() {
   const s = useSession();
   if (s.status === 'loading') return <div className="p-10 text-muted">Loading…</div>;
@@ -20,6 +20,7 @@ export default function PatientVoiceApp() {
         <Btn kind="ghost" onClick={async () => { await s.signOut(); }}>Sign out</Btn>
       </header>
       <VoiceDiary pid={s.me.user.patient_id} />
+      <p className="text-center text-xs text-muted pt-6">Memora app · {__BUILD__}</p>
     </div>
   );
 }

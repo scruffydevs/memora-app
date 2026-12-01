@@ -31,6 +31,7 @@ export default function PatientSignIn({ onAuthed, footer }) {
           <Btn className="w-full" disabled={busy}>{busy ? 'One moment…' : 'Sign in'}</Btn>
         </form>
         {footer && <p className="text-xs text-muted mt-5">{footer}</p>}
+        <p className="text-xs text-muted mt-5 text-center">Memora app · {__BUILD__}</p>
       </Card>
     </div>
   );
