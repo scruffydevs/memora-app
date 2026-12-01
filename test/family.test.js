@@ -133,7 +133,7 @@ test('relationship words are read: kind, who they are relative to, and whether t
 test('the web builds itself from the records: generations, both parents, in-laws, grandchildren, care circle', () => {
   const contacts = [C(1, 'Raghav', 'Husband, late'), C(2, 'Meera', 'Daughter', 'Visits on Sundays'), C(3, 'Karthik', "Meera's husband"),
     C(4, 'Aarav', "Meera's son"), C(5, 'Sunita', 'Home carer'), C(6, 'Dr Rao', 'Neurologist'), C(7, 'Gopal', 'Brother')];
-  const f = buildFamily({ patient: { id: 1, name: 'Lakshmi' }, contacts, places: [{ id: 1, label: 'The garden' }], likes: ['old film songs'], calming: [], memories: [], entries: [] });
+  const f = buildFamily({ patient: { id: 1, name: 'Lakshmi' }, contacts });
   const by = (n) => f.people.find((p) => p.label === n);
   assert.equal(by('Lakshmi').gen, 0); assert.equal(by('Raghav').passed, true);
   assert.equal(by('Meera').gen, 1); assert.equal(by('Aarav').gen, 2);
@@ -143,19 +143,18 @@ test('the web builds itself from the records: generations, both parents, in-laws
   assert.ok(has(by('Meera'), by('Aarav'), 'parent') && has(by('Karthik'), by('Aarav'), 'parent'), 'a grandchild joins the couple');
   assert.ok(has(by('Lakshmi'), by('Sunita'), 'care') && has(by('Lakshmi'), by('Dr Rao'), 'care'));
   assert.ok(has(by('Lakshmi'), by('Gopal'), 'sibling'));
-  assert.deepEqual(by('Meera').facts, ['Visits on Sundays']);
-  assert.ok(f.themes.some((t) => t.label === 'The garden') && f.themes.some((t) => t.label === 'old film songs'));
-  assert.ok(f.edges.every((e) => [...f.people, ...f.themes].some((n) => n.id === e.source) && [...f.people, ...f.themes].some((n) => n.id === e.target)));
+  assert.equal(f.themes.length, 0, 'the family web holds people and relationships only');
+  assert.ok(f.edges.every((e) => f.people.some((n) => n.id === e.source) && f.people.some((n) => n.id === e.target)));
 });
 
-test('new records grow the web: a diary line links a person to a theme and becomes a fact about them', () => {
-  const base = { patient: { id: 1, name: 'Lakshmi' }, contacts: [C(1, 'Anitha', 'Neighbour')], places: [{ id: 1, label: 'The garden' }], likes: ['jasmine flowers'], calming: [], memories: [] };
-  const before = buildFamily({ ...base, entries: [] });
-  assert.equal(before.stats.themeLinks, 0);
-  const after = buildFamily({ ...base, entries: [{ id: 1, text: 'Anitha brought jasmine flowers and sat in the garden.', contacts: [1] }] });
-  assert.equal(after.stats.themeLinks, 2);
-  assert.ok(after.people.find((p) => p.label === 'Anitha').facts[0].includes('jasmine'));
+test('new people grow the web without pulling diary notes or memories into it', () => {
+  const base = { patient: { id: 1, name: 'Lakshmi' }, contacts: [C(1, 'Anitha', 'Neighbour')] };
+  const before = buildFamily(base);
+  const after = buildFamily({ ...base, contacts: [...base.contacts, C(2, 'Vikram', 'Son')] });
+  assert.equal(before.people.length, 2);
+  assert.equal(after.people.length, 3);
+  assert.equal(after.themes.length, 0);
   // an in-law with nobody to attach to still lands in the right generation
-  const lone = buildFamily({ patient: { id: 1, name: 'L' }, contacts: [C(1, 'Priya', 'Daughter-in-law')], places: [], likes: [], calming: [], memories: [], entries: [] });
+  const lone = buildFamily({ patient: { id: 1, name: 'L' }, contacts: [C(1, 'Priya', 'Daughter-in-law')] });
   assert.equal(lone.people.find((p) => p.label === 'Priya').gen, 1);
 });

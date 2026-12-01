@@ -4,9 +4,8 @@ import { api, photoUrl } from '../api.js';
 import { Avatar, Btn, Card, Chip, H2, Notice } from '../ui.jsx';
 import { SAMPLE, RELATIONS, addPerson, contextPool, matchSeeds, spread } from '../familyWeb.js';
 
-// A playground: the people in a patient's life as a family tree, with the things that connect them (a garden, a song, a Sunday).
-// Ask it a question and a glow spreads from what the question touches along the links, fading as it goes. What lights up is the
-// pool of context an AI model would be given. Sample data for now; later the people come from the patient's own records.
+// A relationship map of the people in a patient's life. It only contains people and their family/care links;
+// patient-file details, diary entries and learned memories live in their own views.
 const GEN_LABEL = { '-1': 'Parents', 0: 'Her own generation', 1: 'Children', 2: 'Grandchildren' };
 const COLOR = { family: '#7DB7F0', care: '#6FD0C0', patient: '#F4A261', theme: '#C4B5FD' };
 const GAP = 150;
@@ -169,7 +168,7 @@ function Canvas({ nodes, edges, selected, onSelect, act, reveal, born, height })
   );
 }
 
-const sampleFam = () => ({ people: SAMPLE.people.map((p) => ({ ...p })), themes: SAMPLE.themes.map((t) => ({ ...t })), edges: SAMPLE.edges.map((e) => ({ ...e })) });
+const sampleFam = () => ({ people: SAMPLE.people.map((p) => ({ ...p })), themes: [], edges: SAMPLE.edges.filter((e) => !String(e.source).startsWith('t-') && !String(e.target).startsWith('t-')).map((e) => ({ ...e })) });
 const SAY = { spouse: 'Spouse', child: 'Child', parent: 'Parent', sibling: 'Sibling', friend: 'Friend', carer: 'Carer', doctor: 'Doctor' };
 
 export default function FamilyWeb({ pid, canAdd = false }) {
@@ -177,7 +176,6 @@ export default function FamilyWeb({ pid, canAdd = false }) {
   const [loaded, setLoaded] = useState(false);
   const [sample, setSample] = useState(false); // the example family, for when nobody has been added yet
   const [selected, setSelected] = useState('patient');
-  const [themes, setThemes] = useState(true);
   const [query, setQuery] = useState('');
   const [act, setAct] = useState(null);
   const [reveal, setReveal] = useState(0);
@@ -192,7 +190,7 @@ export default function FamilyWeb({ pid, canAdd = false }) {
       const d = await api.get(`/api/patients/${pid}/family-web`);
       const ids = new Set(d.people.map((p) => p.id));
       if (known.current) { const fresh = d.people.filter((p) => !known.current.has(p.id)); if (fresh.length) { setBorn({ id: fresh[fresh.length - 1].id, at: performance.now() }); setToast({ tone: 'sage', t: `${fresh.map((p) => p.label).join(', ')} joined the web.` }); } }
-      known.current = ids; setFam((cur) => (JSON.stringify(cur) === JSON.stringify(d) ? cur : { people: d.people, themes: d.themes, edges: d.edges })); setLoaded(true);
+      known.current = ids; setFam((cur) => (JSON.stringify(cur) === JSON.stringify(d) ? cur : { people: d.people, themes: [], edges: d.edges })); setLoaded(true);
     } catch { setLoaded(true); }
   }, [pid]);
   useEffect(() => {
@@ -206,7 +204,7 @@ export default function FamilyWeb({ pid, canAdd = false }) {
 
   const all = useMemo(() => [...fam.people, ...fam.themes], [fam]);
   const byId = useMemo(() => new Map(all.map((n) => [n.id, n])), [all]);
-  const nodes = useMemo(() => (themes ? all : fam.people), [all, fam, themes]);
+  const nodes = fam.people;
   const edges = useMemo(() => { const ids = new Set(nodes.map((n) => n.id)); return fam.edges.filter((e) => ids.has(e.source) && ids.has(e.target)); }, [fam, nodes]);
   const pool = useMemo(() => (act ? contextPool(all, fam.edges, act, { limit: 10 }) : []), [act, all, fam]);
   const sel = byId.get(selected);
@@ -225,7 +223,7 @@ export default function FamilyWeb({ pid, canAdd = false }) {
     const q = (text ?? query).trim(); if (!q) return;
     setQuery(q);
     const seeds = matchSeeds(q, all);
-    if (!seeds.length) { setAct(null); setToast({ tone: 'gold', t: 'Nothing in the web matches that. Try a name, a relation, or something like the garden or tea.' }); return; }
+    if (!seeds.length) { setAct(null); setToast({ tone: 'gold', t: 'Nothing in the web matches that. Try a name or relationship, such as daughter, husband, or carer.' }); return; }
     setToast(null); setAct(spread(fam.edges, seeds));
     setSelected(seeds.sort((a, b) => b.score - a.score)[0].id);
   }, [query, all, fam]);
@@ -250,18 +248,15 @@ export default function FamilyWeb({ pid, canAdd = false }) {
   };
   const reset = () => { setFam(sampleFam()); setAct(null); setSelected('lakshmi'); setToast(null); };
   const links = fam.edges.filter((e) => e.source === selected || e.target === selected).map((e) => ({ n: byId.get(e.source === selected ? e.target : e.source), type: e.type })).filter((x) => x.n);
-  const contextText = pool.map((r) => `[${r.a.toFixed(2)}] ${r.line}`).join('\n');
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <div className="mr-auto"><H2 hint="The people in a life, and what connects them. Ask a question and watch the glow spread: what lights up is the pool of context an AI model would be given.">Family web</H2></div>
-        <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" className="h-5 w-5 accent-[var(--c-terra)]" checked={themes} onChange={(e) => setThemes(e.target.checked)} />Show memories and themes</label>
+        <div className="mr-auto"><H2 hint="A map of the people in this patient's life and their family or care relationships.">Family web</H2></div>
         {sample ? <><Btn kind="ghost" onClick={reset}>Reset the example</Btn><Btn kind="ghost" onClick={showReal}>Back to their family</Btn></> : <Btn kind="ghost" onClick={load}>Refresh</Btn>}
       </div>
       {sample
         ? <Notice tone="gold">An example family, to try things out. Nothing you add here is saved.</Notice>
-        : <p className="text-sm text-muted">Built from the patient file: the people, places and likes, with what the memories and diary say about each person. It grows by itself as records are added.</p>}
+        : <p className="text-sm text-muted">Built from the people in the patient file. It places and connects them from the relationship recorded for each person.</p>}
       {empty && (
         <Card className="p-6 text-center space-y-3">
           <p className="font-display text-xl font-bold">No family in the web yet</p>
@@ -273,7 +268,7 @@ export default function FamilyWeb({ pid, canAdd = false }) {
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
         <div className="space-y-3">
           <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); ask(); }}>
-            <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Ask the web, for example: who brings the flowers?" aria-label="Ask the family web" />
+            <input className="input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a person or relationship, for example: daughter" aria-label="Ask the family web" />
             <Btn type="submit">Ask</Btn>
             {act && <Btn kind="ghost" type="button" onClick={() => { setAct(null); setQuery(''); }}>Clear</Btn>}
           </form>
@@ -304,36 +299,31 @@ export default function FamilyWeb({ pid, canAdd = false }) {
           )}
           {act && (
             <Card className="p-5 space-y-3">
-              <div><p className="font-display text-xl font-bold">The context pool</p><p className="text-sm text-muted">{pool.length} lit, strongest first. The glow starts where the question points and weakens with every link it crosses.</p></div>
+              <div><p className="font-display text-xl font-bold">Related people</p><p className="text-sm text-muted">{pool.length} people found, strongest first. The glow starts with the matching person or relationship and follows the family links.</p></div>
               <ul className="space-y-2">
                 {pool.map((r) => (
                   <li key={r.id}>
                     <button type="button" onClick={() => setSelected(r.id)} className="w-full rounded-lg border border-line bg-card px-3 py-2 text-left hover:border-terra">
-                      <span className="flex items-center gap-2"><Chip tone={r.kind === 'person' ? 'sage' : 'plain'}>{r.kind === 'person' ? 'Person' : 'Theme'}</Chip><span className="font-semibold">{r.label}</span><span className="ml-auto text-xs tabular-nums text-muted">{r.a.toFixed(2)}</span></span>
+                      <span className="flex items-center gap-2"><Chip tone="sage">Person</Chip><span className="font-semibold">{r.label}</span><span className="ml-auto text-xs tabular-nums text-muted">{r.a.toFixed(2)}</span></span>
                       <span className="mt-1.5 block h-1.5 rounded-full bg-line overflow-hidden"><span className="block h-full" style={{ width: `${r.a * 100}%`, background: '#E7A93B' }} /></span>
                       <span className="mt-1 block text-xs text-muted">{r.hop === 0 ? `Asked about directly: ${r.why}` : `via ${r.path.join(' → ')}`}</span>
                     </button>
                   </li>
                 ))}
               </ul>
-              <div>
-                <p className="label">What the AI would be given</p>
-                <pre className="whitespace-pre-wrap rounded-lg bg-sand p-3 text-xs leading-relaxed max-h-56 overflow-y-auto">{contextText}</pre>
-                <button type="button" className="mt-1 text-sm font-semibold text-terra hover:underline" onClick={() => navigator.clipboard?.writeText(contextText)}>Copy</button>
-              </div>
             </Card>
           )}
 
           {sel && (
             <Card className="p-5 space-y-3">
-              <div className="flex flex-wrap items-center gap-2"><Chip tone={sel.relation ? 'sage' : 'plain'}>{sel.relation || 'Theme'}</Chip>{sel.passed && <Chip tone="terra">Passed away{typeof sel.passed === 'number' ? ` ${sel.passed}` : ''}</Chip>}{sel.added && <Chip tone="gold">Added just now</Chip>}</div>
+              <div className="flex flex-wrap items-center gap-2"><Chip tone="sage">{sel.relation || 'Person'}</Chip>{sel.passed && <Chip tone="terra">Passed away{typeof sel.passed === 'number' ? ` ${sel.passed}` : ''}</Chip>}{sel.added && <Chip tone="gold">Added just now</Chip>}</div>
               <div className="flex items-center gap-3">
                 {sel.relation && <Avatar photoId={sel.photoId} name={sel.label} size={64} />}
                 <div><h3 className="font-display text-2xl font-bold leading-tight">{sel.label}</h3>
                   {sel.designation && <p className="text-muted font-semibold">{sel.designation}</p>}</div>
               </div>
               {sel.circle && <Chip tone={sel.circle === 'close' ? 'gold' : 'sage'}>{sel.circle === 'close' ? 'Close family' : 'Assigned carer'}</Chip>}
-              {sel.facts?.length ? <ul className="list-disc pl-5 space-y-1">{sel.facts.map((f) => <li key={f}>{f}</li>)}</ul> : sel.relation ? <p className="text-sm text-muted">Nothing recorded about them yet.</p> : null}
+              {sel.relation ? <p className="text-sm text-muted">Relationship information is taken from the patient file.</p> : null}
               <div><p className="label">Connected to ({links.length})</p>
                 <div className="flex flex-wrap gap-2">{links.map(({ n, type }) => <button key={`${n.id}-${type}`} type="button" onClick={() => setSelected(n.id)} className="rounded-full border border-line bg-card px-3 py-1 text-sm font-semibold hover:border-terra">{n.label}<span className="ml-1.5 text-xs text-muted">{type === 'parent' ? 'family' : type}</span></button>)}</div>
               </div>

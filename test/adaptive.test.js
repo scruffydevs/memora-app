@@ -358,7 +358,7 @@ test('the family web is built from the records, grows with new ones, and is team
   const c = (await q("INSERT INTO contacts (patient_id, name, relationship, mention) VALUES ($1,'Zubin','Neighbour','Waters the plants') RETURNING id", [P.id])).rows[0];
   const after = (await admin('GET', url('/family-web'))).json;
   assert.equal(after.people.length, before.people.length + 1, 'a new contact appears with no other step');
-  assert.deepEqual(after.people.find((p) => p.contactId === c.id).facts, ['Waters the plants']);
+  assert.deepEqual(after.people.find((p) => p.contactId === c.id).facts, [], 'contact notes stay in the patient file, not the family web');
   assert.equal((await alice('GET', url('/family-web'))).status, 403);
   assert.equal((await admin('GET', '/api/patients/99999/family-web')).status, 404);
 });
