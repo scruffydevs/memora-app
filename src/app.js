@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -63,6 +64,21 @@ const CSP = [
   `connect-src 'self'${MAPS ? ' https://maps.googleapis.com https://places.googleapis.com' : ''}`,
   "frame-ancestors 'none'",
 ].join('; ');
+
+// The on-device face marker is a 15 MB WebAssembly file. Sent as it is, a phone on a slow connection can take a minute; compressed it is about a
+// quarter of that. Only those files are compressed (and kept in memory once made), never the live streams or the API.
+const gzCache = new Map();
+const TYPES = { '.wasm': 'application/wasm', '.js': 'application/javascript; charset=UTF-8', '.tflite': 'application/octet-stream' };
+const gzipLarge = (root) => (req, res, next) => {
+  const ext = path.extname(req.path);
+  if (req.method !== 'GET' || !TYPES[ext] || !req.path.startsWith('/mediapipe/') || !/\bgzip\b/.test(req.get('accept-encoding') || '')) return next();
+  const file = path.normalize(path.join(root, decodeURIComponent(req.path)));
+  if (!file.startsWith(root) || !fs.existsSync(file)) return next();
+  const key = `${file}|${fs.statSync(file).mtimeMs}`;
+  if (!gzCache.has(key)) gzCache.set(key, zlib.gzipSync(fs.readFileSync(file), { level: 6 }));
+  const body = gzCache.get(key);
+  return res.set({ 'Content-Type': TYPES[ext], 'Content-Encoding': 'gzip', 'Content-Length': String(body.length), Vary: 'Accept-Encoding', 'Cache-Control': 'public, max-age=31536000, immutable' }).end(body);
+};
 
 export function createApp() {
   const app = express();
@@ -136,6 +152,7 @@ export function createApp() {
   const appDist = process.env.APP_DIST || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dist-app');
   if (fs.existsSync(path.join(appDist, 'index.html'))) {
     const page = (res) => res.set('Cache-Control', 'no-cache, must-revalidate');
+    app.use('/app', gzipLarge(appDist));
     app.use('/app', express.static(appDist, { index: 'index.html', setHeaders: (res, file) => (file.endsWith('.html') ? page(res) : res.set('Cache-Control', 'public, max-age=31536000, immutable')) }));
     app.get(/^\/app(\/.*)?$/, (_req, res) => { page(res); res.sendFile(path.join(appDist, 'index.html')); });
     // The Android app's WebView names itself in X-Requested-With (the app id). Any page it asks for is the app, whatever address it was
@@ -150,6 +167,7 @@ export function createApp() {
   // If the web app has been built (web/dist), serve it from the same URL. One deploy, one app slot.
   const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dist');
   if (fs.existsSync(path.join(dist, 'index.html'))) {
+    app.use(gzipLarge(dist));
     app.use(express.static(dist));
     app.get(/^\/(?!api\/|health).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   }

@@ -6,18 +6,35 @@ import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 
 const BASE = import.meta.env.BASE_URL || '/';
 let detector; let native;
-const status = { state: 'idle', engine: null, error: null, looks: 0, last: 0, ms: 0 };
+const status = { state: 'idle', engine: null, error: null, looks: 0, last: 0, ms: 0, progress: null };
 export const getStatus = () => ({ ...status });
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`${what} took longer than ${ms / 1000}s`)), ms))]);
 
+// Download the face marker's files first, with a count, so a slow connection shows progress instead of looking stuck. They land in the
+// browser's cache, so the detector then starts from there.
+async function warm(urls) {
+  let total = 0; let done = 0;
+  const heads = await Promise.all(urls.map((u) => fetch(u, { method: 'HEAD' }).then((r) => Number(r.headers.get('content-length')) || 0).catch(() => 0)));
+  total = heads.reduce((a, b) => a + b, 0);
+  for (const u of urls) {
+    const res = await fetch(u); if (!res.ok) throw new Error(`${u.split('/').pop()} not found (${res.status})`);
+    const reader = res.body?.getReader(); if (!reader) { await res.arrayBuffer(); continue; }
+    for (;;) { const { done: end, value } = await reader.read(); if (end) break; done += value.length; status.progress = total ? `${(done / 1e6).toFixed(1)} of ${(total / 1e6).toFixed(1)} MB` : `${(done / 1e6).toFixed(1)} MB`; }
+  }
+  status.progress = null;
+}
+
 export function loadDetector() {
   detector ||= (async () => {
-    status.state = 'loading';
+    status.state = 'loading'; status.error = null;
     try {
+      await withTimeout(warm([`${BASE}mediapipe/blaze_face_short_range.tflite`, `${BASE}mediapipe/wasm/vision_wasm_internal.js`, `${BASE}mediapipe/wasm/vision_wasm_internal.wasm`]), 180000, 'downloading the face marker');
       const fileset = await withTimeout(FilesetResolver.forVisionTasks(`${BASE}mediapipe/wasm`), 20000, 'loading the face marker');
-      const d = await withTimeout(FaceDetector.createFromOptions(fileset, { baseOptions: { modelAssetPath: `${BASE}mediapipe/blaze_face_short_range.tflite`, delegate: 'CPU' }, runningMode: 'VIDEO', minDetectionConfidence: 0.5 }), 30000, 'starting the face marker');
+      const d = await withTimeout(FaceDetector.createFromOptions(fileset, { baseOptions: { modelAssetPath: `${BASE}mediapipe/blaze_face_short_range.tflite`, delegate: 'CPU' }, runningMode: 'VIDEO', minDetectionConfidence: 0.5 }), 40000, 'starting the face marker');
       status.state = 'ready'; status.engine = 'on-device model'; return d;
     } catch (e) {
+      detector = undefined; // a failed start can be tried again
+      status.progress = null;
       // the phone's own face detector, where the browser has one
       if ('FaceDetector' in window) { try { native = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 4 }); status.state = 'ready'; status.engine = 'phone detector'; return null; } catch { /* fall through */ } }
       status.state = 'error'; status.error = e.message; throw e;

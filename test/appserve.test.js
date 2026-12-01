@@ -47,3 +47,14 @@ test('a page asked for by the Android app is always the app, whatever address it
   assert.doesNotMatch(await browser.text(), /Memora app/, 'a browser still gets the website');
   assert.equal((await fetch(base + '/api/nothing-here', { headers: fromApp })).status, 401, 'the API is not affected');
 });
+
+test('the large face-marker files are sent compressed to a browser that accepts it, and unchanged to one that does not', async () => {
+  fs.mkdirSync(path.join(dir, 'mediapipe', 'wasm'), { recursive: true });
+  const body = Buffer.alloc(200000, 7);
+  fs.writeFileSync(path.join(dir, 'mediapipe', 'wasm', 'vision_wasm_internal.wasm'), body);
+  const gz = await fetch(`${base}/app/mediapipe/wasm/vision_wasm_internal.wasm`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(gz.headers.get('content-encoding'), 'gzip'); assert.equal(gz.headers.get('content-type'), 'application/wasm'); assert.match(gz.headers.get('cache-control'), /immutable/);
+  assert.ok(Number(gz.headers.get('content-length')) < body.length / 10, 'much smaller on the wire'); assert.deepEqual(Buffer.from(await gz.arrayBuffer()), body, 'and the same file once opened');
+  const plain = await fetch(`${base}/app/mediapipe/wasm/vision_wasm_internal.wasm`, { headers: { 'Accept-Encoding': 'identity' } });
+  assert.equal(plain.headers.get('content-encoding'), null); assert.equal(Buffer.from(await plain.arrayBuffer()).length, body.length);
+});

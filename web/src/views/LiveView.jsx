@@ -98,7 +98,7 @@ export default function LiveView({ pid, demo = false, onSeen }) {
           <canvas ref={overlay} className="absolute inset-0 h-full w-full pointer-events-none" aria-hidden="true" />
         </div>
       )}
-      {on && diag && <p className="text-xs text-muted tabular-nums">Face marker: {diag.state}{diag.engine ? ` (${diag.engine})` : ''} · {diag.looks} looks · last saw {diag.last} · {diag.ms} ms{diag.error ? ` · ${diag.error}` : ''}</p>}
+      {on && diag && <p className="text-xs text-muted tabular-nums">Face marker: {diag.state}{diag.progress ? ` · downloading ${diag.progress}` : ''}{diag.engine ? ` (${diag.engine})` : ''} · {diag.looks} looks · last saw {diag.last} · {diag.ms} ms{diag.error ? ` · ${diag.error}` : ''}</p>}
       {err && <Notice tone="terra">{err}</Notice>}
       <div className="flex flex-wrap gap-2">{on ? <Btn kind="ghost" onClick={stop}>Stop looking</Btn> : <Btn onClick={start}>Look around</Btn>}</div>
       {!canRecognise && <p className="text-sm text-muted">{demo ? 'Faces are marked on the phone. Recognising who they are needs the AI service and photos of people who agreed; until then use the buttons below to pretend.' : 'Faces are marked on this phone. Recognising people is not set up yet.'}</p>}
