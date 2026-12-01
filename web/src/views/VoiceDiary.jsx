@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
+import VoiceSettings from './VoiceSettings.jsx';
 
 // The patient's Voice Diary: one big button. Tap, speak, and Memora answers out loud from what it knows, or writes down
 // what you said. Recording stops by itself when you stop talking. Nothing else on the screen needs touching.
@@ -36,6 +37,7 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
   const [deadline, setDeadline] = useState(null); // when a recall nudge may come
   const [now, setNow] = useState(Date.now());
   const [typed, setTyped] = useState('');
+  const [tuning, setTuning] = useState(false); // the patient choosing a voice and pace
   const rec = useRef(null); const stream = useRef(null); const timers = useRef([]); const audioEl = useRef(null); const ctx = useRef(null);
   const nudgeTimer = useRef(null); const busyRef = useRef(false);
   useEffect(() => () => { cleanup(); clearTimeout(nudgeTimer.current); audioEl.current?.pause(); window.speechSynthesis?.cancel(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -177,7 +179,17 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
       )}
     </div>
   );
-  if (!demo) return <div className="max-w-xl mx-auto">{main}</div>;
+  if (!demo) {
+    return (
+      <div className="max-w-xl mx-auto">
+        {main}
+        <div className="pb-8 text-center">
+          <button type="button" className="min-h-[48px] px-5 text-lg font-semibold text-terra hover:underline" onClick={() => setTuning((v) => !v)}>{tuning ? 'Close' : 'Change the voice'}</button>
+          {tuning && <Card className="p-5 mt-3 text-left"><VoiceSettings pid={pid} compact /></Card>}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start">

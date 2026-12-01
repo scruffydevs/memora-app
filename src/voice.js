@@ -18,11 +18,11 @@ async function realTranscribe(buf, mime) {
   return String((await res.json()).text || '').trim();
 }
 
-async function realSpeak(text) {
-  const res = await fetch(`${BASE}/text-to-speech/${voiceId()}?output_format=mp3_44100_64`, {
+async function realSpeak(text, o = {}) {
+  const res = await fetch(`${BASE}/text-to-speech/${o.voice_id || voiceId()}?output_format=mp3_44100_64`, {
     method: 'POST',
     headers: { 'xi-api-key': key(), 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-    body: JSON.stringify({ text, model_id: process.env.ELEVENLABS_TTS_MODEL || 'eleven_multilingual_v2', voice_settings: voiceSettings() }),
+    body: JSON.stringify({ text, model_id: o.model_id || process.env.ELEVENLABS_TTS_MODEL || 'eleven_multilingual_v2', voice_settings: { ...voiceSettings(), ...(o.speed != null ? { speed: o.speed } : {}), ...(o.stability != null ? { stability: o.stability } : {}), ...(o.similarity != null ? { similarity_boost: o.similarity } : {}) } }),
     signal: AbortSignal.timeout(60000),
   });
   if (!res.ok) throw new Error(`VOICE_TTS ${res.status}`);
@@ -31,8 +31,21 @@ async function realSpeak(text) {
 
 let impl = { transcribe: realTranscribe, speak: realSpeak };
 export const transcribe = (buf, mime) => impl.transcribe(buf, mime);
-export const speak = (text) => impl.speak(text);
+export const speak = (text, opts) => impl.speak(text, opts);
 export const _setVoiceForTests = (fake) => { impl = fake || { transcribe: realTranscribe, speak: realSpeak }; };
+
+// The voices the library offers right now (premade and the account's own), for choosing one. Cached for ten minutes.
+let libCache = { at: 0, voices: null };
+export async function libraryVoices() {
+  if (!voiceEnabled()) return null;
+  if (libCache.voices && Date.now() - libCache.at < 600000) return libCache.voices;
+  try {
+    const res = await fetch(`${BASE}/voices`, { headers: { 'xi-api-key': key() }, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return null;
+    const voices = ((await res.json()).voices || []).slice(0, 60).map((v) => ({ id: v.voice_id, name: v.name, note: [v.labels?.gender, v.labels?.age, v.labels?.accent, v.labels?.descriptive || v.labels?.description].filter(Boolean).join(', ') || v.category || '' }));
+    libCache = { at: Date.now(), voices }; return voices;
+  } catch { return null; }
+}
 
 // Is what was said a question for Memora, or something to write down in the diary?
 const ASKING = /^(who|what|when|where|why|which|how|did|do|does|can|could|is|are|was|were|will|would|should|tell me|remind me|have|has)\b/i;

@@ -3,10 +3,11 @@ import { q } from '../db.js';
 import { wrap } from '../util.js';
 import { requireTeamOrPatient, requireAdmin, rateLimit, audit } from '../auth.js';
 import { getSettings, saveSettings, nudgeNow, recallTurn } from '../recall.js';
+import { PRESETS, MODELS, getVoiceSettings, saveVoiceSettings, resetVoiceSettings, speakOptions } from '../voiceSettings.js';
 import { record } from '../activity.js';
 import { engine } from '../memory/engine.js';
 import { answerQuestion } from '../ask.js';
-import { voiceEnabled, transcribe, speak, isQuestion, speakable } from '../voice.js';
+import { voiceEnabled, transcribe, speak, isQuestion, speakable, libraryVoices } from '../voice.js';
 import { ensureKnowledge } from '../knowledge.js';
 import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../supportive.js';
 
@@ -24,7 +25,7 @@ const consented = async (id) => {
 // Say a reply aloud and keep a receipt of what left the vault. If the speech service fails, the words still come back to be read.
 async function say(id, reply, audioBytes) {
   let audio = null;
-  try { audio = `data:audio/mpeg;base64,${(await speak(reply)).toString('base64')}`; } catch { /* the words still come back */ }
+  try { audio = `data:audio/mpeg;base64,${(await speak(reply, speakOptions(await getVoiceSettings(id)))).toString('base64')}`; } catch { /* the words still come back */ }
   await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
     [id, 'Voice diary turn', 0, 'elevenlabs (synthetic or volunteer data only)',
       `${audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
@@ -111,6 +112,37 @@ r.post('/patients/:id/voice/nudge', requireTeamOrPatient, rateLimit((req) => `nu
   const audio = textOnly ? null : await say(id, n.reply, 0);
   record('voice', id, 'Recall practice: a gentle nudge was given after the waiting time');
   res.json({ kind: 'nudge', reply: n.reply, audio, recall: { active: !n.done, wait_seconds: n.wait_seconds ?? null }, ...(req.user.role === 'admin' ? { trace: [`The waiting time passed with no answer: nudge level ${n.level ?? '-'} given${n.done ? ' (the last allowed)' : ''}`] } : {}) });
+}));
+
+// How the voice sounds. The team and a connected caregiver can change all of it; the patient only the voice (from the short list) and the pace.
+r.get('/patients/:id/voice-settings', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await q('SELECT 1 FROM patients WHERE id=$1', [id])).rows.length) return res.status(404).json({ error: 'not_found' });
+  const patient = req.user.role === 'patient';
+  res.json({ settings: await getVoiceSettings(id), presets: PRESETS, models: patient ? [] : MODELS, library: patient ? null : await libraryVoices(), level: patient ? 'patient' : 'full', speech_available: voiceEnabled() });
+}));
+r.put('/patients/:id/voice-settings', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await q('SELECT 1 FROM patients WHERE id=$1', [id])).rows.length) return res.status(404).json({ error: 'not_found' });
+  const out = await saveVoiceSettings(id, req.body || {}, req.user.role, req.user.name);
+  record('voice', id, 'The voice settings were changed');
+  res.json(out);
+}));
+r.delete('/patients/:id/voice-settings', wrap(async (req, res) => {
+  if (req.user.role === 'patient') return res.status(403).json({ error: 'read_only' });
+  await resetVoiceSettings(Number(req.params.id)); res.status(204).end();
+}));
+// Hear a voice before keeping it: a fixed, friendly sentence spoken with the settings given (nothing about the patient is sent).
+r.post('/patients/:id/voice-settings/preview', rateLimit((req) => `preview|${req.user.id}`, { max: 12, windowMs: 60 * 1000 }), wrap(async (req, res) => {
+  if (!voiceEnabled()) return res.status(503).json({ error: 'voice_not_available' });
+  const id = Number(req.params.id);
+  const cur = await getVoiceSettings(id);
+  const b = req.body || {};
+  const pick = (k, lo, hi) => (Number.isFinite(Number(b[k])) ? Math.min(hi, Math.max(lo, Number(b[k]))) : cur[k]);
+  const o = { voice_id: /^[A-Za-z0-9]{10,40}$/.test(b.voice_id || '') ? b.voice_id : cur.voice_id, speed: pick('speed', 0.7, 1.2), model_id: MODELS.some((m) => m.id === b.model_id) && req.user.role !== 'patient' ? b.model_id : cur.model_id,
+    stability: req.user.role === 'patient' ? cur.stability : pick('stability', 0, 1), similarity: req.user.role === 'patient' ? cur.similarity : pick('similarity', 0, 1) };
+  try { res.json({ audio: `data:audio/mpeg;base64,${(await speak('Hello, I am here with you. Take your time, there is no hurry.', o)).toString('base64')}` }); }
+  catch { res.status(422).json({ error: 'preview_failed' }); }
 }));
 
 // What the team has set for recall practice. The team changes it; the patient and the team can read it.

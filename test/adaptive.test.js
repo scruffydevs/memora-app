@@ -600,3 +600,44 @@ test('the live demo: one click makes a clean demo patient, and the scripted stor
   assert.equal((await pat('POST', '/api/auth/patient-login', { code: again.patient_code, pin: '246810' })).status, 200);
   assert.equal((await pat('POST', `/api/patients/${id}/voice/turn`, { text: 'hello' })).status, 503, 'a patient needs the speech service');
 });
+
+test('voice settings: the team and a caregiver change everything, the patient only the voice and pace; the chosen voice is the one used', async () => {
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  const used = [];
+  _setVoiceForTests({ transcribe: async () => 'x', speak: async (t, o) => { used.push(o); return Buffer.from('mp3'); } });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  const get = async (c = admin) => (await c('GET', url('/voice-settings'))).json;
+  const first = await get();
+  assert.equal(first.settings.voice_name, 'Sarah'); assert.equal(first.settings.custom, false); assert.ok(first.presets.length >= 5 && first.models.length === 3 && first.level === 'full');
+
+  // the team changes everything; bad values are held to their limits or ignored
+  const set = (await admin('PUT', url('/voice-settings'), { voice_id: 'XrExE9yKIg1WjnnlVkGX', speed: 5, stability: 0.9, similarity: 0.5, model_id: 'eleven_flash_v2_5' })).json;
+  assert.deepEqual([set.voice_name, set.speed, set.stability, set.similarity, set.model_id, set.custom], ['Matilda', 1.2, 0.9, 0.5, 'eleven_flash_v2_5', true]);
+  assert.equal((await admin('PUT', url('/voice-settings'), { voice_id: 'bad id!', model_id: 'nonsense' })).json.voice_id, 'XrExE9yKIg1WjnnlVkGX', 'an invalid voice or model is ignored');
+  // a caregiver connected to this patient can change it too; one who is not cannot
+  assert.equal((await alice('PUT', url('/voice-settings'), { speed: 0.8 })).json.speed, 0.8);
+  assert.equal((await bob('PUT', url('/voice-settings'), { speed: 1 })).status, 403);
+
+  // what is spoken uses the chosen voice and pace
+  await admin('PUT', url('/intake'), { answers: { 'consent.voice': true } });
+  await admin('POST', url('/voice/turn'), { text: 'The tea was lovely today.' });
+  const o = used.at(-1); assert.deepEqual([o.voice_id, o.speed, o.model_id], ['XrExE9yKIg1WjnnlVkGX', 0.8, 'eleven_flash_v2_5']);
+
+  // a preview speaks a fixed line with the settings given, and sends nothing about the patient
+  const pv = await admin('POST', url('/voice-settings/preview'), { voice_id: 'pFZP5JQG7iQjIQuC4Bku', speed: 1 });
+  assert.match(pv.json.audio, /^data:audio\/mpeg;base64,/); assert.equal(used.at(-1).voice_id, 'pFZP5JQG7iQjIQuC4Bku');
+
+  // the patient: only the voice (from the short list) and the pace
+  const pin = (await admin('POST', `/api/admin/patients/${P.id}/pin`, {})).json.pin; resetRateLimits();
+  const pat = client(); assert.equal((await pat('POST', '/api/auth/patient-login', { code: P.patient_code, pin })).status, 200);
+  const pg = (await pat('GET', url('/voice-settings'))).json; assert.equal(pg.level, 'patient'); assert.deepEqual(pg.models, []); assert.equal(pg.library, null);
+  const ps = (await pat('PUT', url('/voice-settings'), { voice_id: 'Xb7hH8MSUJpSbSDYk0k2', speed: 0.85, stability: 0.1, model_id: 'eleven_turbo_v2_5', similarity: 0.1 })).json;
+  assert.deepEqual([ps.voice_name, ps.speed, ps.stability, ps.model_id, ps.similarity], ['Alice', 0.85, 0.9, 'eleven_flash_v2_5', 0.5], 'stability, similarity and model stay as the team set them');
+  assert.equal((await pat('PUT', url('/voice-settings'), { voice_id: 'abcdefghij123456' })).json.voice_id, 'Xb7hH8MSUJpSbSDYk0k2', 'a voice outside the short list is refused');
+  assert.equal((await pat('DELETE', url('/voice-settings'))).status, 403);
+  assert.equal((await pat('GET', url('/voice-settings', P2.id))).status, 403, 'only their own');
+
+  assert.equal((await admin('DELETE', url('/voice-settings'))).status, 204);
+  assert.equal((await get()).settings.voice_name, 'Sarah', 'reset goes back to the default');
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});

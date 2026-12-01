@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { Btn, Card, Chip, H2, Notice, Toggle, useAsync } from '../ui.jsx';
 import CareTeam from './CareTeam.jsx';
 import RecallSettings from './RecallSettings.jsx';
+import VoiceSettings from './VoiceSettings.jsx';
 
 // editable = the Memora team's consent page (switches). Caregivers see the same facts, read-only.
 export default function Privacy({ pid, me, onMeChange, editable = false }) {
@@ -55,6 +56,8 @@ export default function Privacy({ pid, me, onMeChange, editable = false }) {
       </Card>
 
       {editable && !encryptionReady && <Notice tone="gold">Setup: photo storage needs an encryption key on the server before photos can be saved.</Notice>}
+
+      <VoiceSettings pid={pid} />
 
       {editable && <RecallSettings pid={pid} />}
 
