@@ -22,6 +22,7 @@ import family from './routes/family.js';
 import voice from './routes/voice.js';
 import vision from './routes/vision.js';
 import knowledge from './routes/knowledge.js';
+import acquaintances from './routes/acquaintances.js';
 import patientActivity from './routes/activity.js';
 
 // Every patient-scoped request is checked here, before any route runs:
@@ -36,7 +37,7 @@ const guardPatient = (getId) => async (req, res, next) => {
 };
 
 // Routes addressed by a record id (/contacts/5, /logs/9 ...): find the record's patient, then check access.
-const RESOURCES = { contacts: 'contacts', logs: 'care_logs', photos: 'photos', observations: 'observations', medicines: 'medicines', places: 'places', memories: 'memories' };
+const RESOURCES = { contacts: 'contacts', logs: 'care_logs', photos: 'photos', observations: 'observations', medicines: 'medicines', places: 'places', memories: 'memories', acquaintances: 'acquaintances' };
 const guardResource = (table) => async (req, res, next) => {
   try {
     const id = Number(req.params.id);
@@ -108,6 +109,7 @@ export function createApp() {
   api.use(voice);
   api.use(vision);
   api.use(knowledge);
+  api.use(acquaintances);
   api.use(patientActivity);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use('/api', api);

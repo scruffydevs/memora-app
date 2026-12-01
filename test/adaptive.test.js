@@ -727,3 +727,53 @@ test('live camera view: someone the patient knows comes into view and recall pra
   assert.equal((await look(admin, { simulate_contact_id: person.id })).status, 403);
   _setVisionModelForTests(); _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY; process.env.OPENROUTER_API_KEY = ''; process.env.PORTFOLIO_AI = 'off';
 });
+
+test('the people web: a name noticed becomes one individual, later mentions build under them, and a person decides what stays', async () => {
+  const { extractPeople } = await import('../src/acquaintances.js');
+  // reading the wording: clear patterns only
+  const a = extractPeople('Uh, Rohan has a girlfriend named Meghana.', new Set());
+  assert.deepEqual([...a.people.keys()].sort(), ['meghana', 'rohan']); assert.deepEqual(a.links[0], ['rohan', 'meghana', 'girlfriend']);
+  assert.equal(extractPeople('Meghana is an okay friend.').people.get('meghana').relation, 'okay friend');
+  assert.equal(extractPeople('On Sunday I went to the Market with Meera.', new Set(['meera'])).people.size, 0, 'days, places and the family are not new people');
+
+  const prefix = (await q('SELECT COUNT(*)::int AS n FROM acquaintances WHERE patient_id=$1', [P.id])).rows[0].n;
+  const e1 = await newEntry('Today I met a new person. His name is Rohan. He is my friend.');
+  const web1 = (await admin('GET', url('/acquaintances'))).json;
+  const rohan = web1.people.find((p) => p.name === 'Rohan');
+  assert.ok(rohan, 'noticed from the diary'); assert.equal(rohan.status, 'noticed'); assert.equal(rohan.mentions, 1);
+  assert.ok(rohan.lines.some((l) => /His name is Rohan/.test(l.text)));
+  assert.equal(web1.people.length >= prefix + 1, true);
+
+  // later, in any wording, and in a memory: it builds under the same individual, and a new person joins them
+  await newEntry('Rohan came for tea in the afternoon.');
+  await newEntry('Uh, Rohan has a girlfriend named Meghana.');
+  await engine.add({ patientId: P.id, kind: 'event', predicate: 'event', text: 'Rohan showed her photographs of his trip', tier: 1, reason: 'test' }, 'Test');
+  const web2 = (await admin('GET', url('/acquaintances'))).json;
+  const s2 = web2.people.find((p) => p.name === 'Rohan'); const m2 = web2.people.find((p) => p.name === 'Meghana');
+  assert.equal(s2.id, rohan.id, 'the same individual, not a new one');
+  assert.equal(s2.mentions, 4); assert.equal(s2.lines.length, 3); assert.ok(s2.memories.some((m) => /photographs/.test(m.text)));
+  assert.ok(m2 && /girlfriend of Rohan/.test(m2.relation_hint));
+  assert.ok(s2.connected.some((c) => c.name === 'Meghana' && c.type === 'girlfriend'));
+
+  // the vault and the knowledge store hold the same individual, linked to their memories
+  const g = (await admin('GET', url('/graph'))).json;
+  const node = g.nodes.find((n) => n.id === `acq:${rohan.id}`);
+  assert.ok(node && node.type === 'acquaintance');
+  assert.ok(g.edges.some((e) => e.source === `patient:${P.id}` && e.target === node.id && e.type === 'met'));
+  assert.ok(g.edges.some((e) => e.target === node.id && e.source.startsWith('entry:') && e.type === 'mentions'));
+  assert.ok(g.edges.some((e) => e.target === node.id && e.source.startsWith('memory:') && e.type === 'about'));
+  const kg = (await admin('GET', url('/knowledge'))).json;
+  assert.ok(kg.nodes.some((n) => n.kind === 'acquaintance' && n.label === 'Rohan') && kg.edges.some((e) => e.source === `acq:${rohan.id}` || e.target === `acq:${rohan.id}`));
+
+  // a person decides: confirm, add to People (team), dismiss for good
+  assert.equal((await alice('POST', `/api/acquaintances/${rohan.id}/confirm`)).status, 200);
+  assert.equal((await alice('POST', `/api/acquaintances/${rohan.id}/promote`)).status, 403, 'only the team adds to People');
+  const promoted = (await admin('POST', `/api/acquaintances/${rohan.id}/promote`)).json;
+  assert.ok(promoted.contact_id);
+  const fam = (await admin('GET', url('/family-web'))).json; assert.ok(fam.people.some((p) => p.label === 'Rohan'), 'now also in the family web');
+  assert.equal((await admin('GET', url('/acquaintances'))).json.people.find((p) => p.name === 'Rohan').contact_id, promoted.contact_id, 'and still in the people web');
+  await admin('POST', `/api/acquaintances/${m2.id}/dismiss`);
+  await newEntry('Meghana phoned in the evening.');
+  assert.ok(!(await admin('GET', url('/acquaintances'))).json.people.some((p) => p.name === 'Meghana'), 'dismissed stays dismissed');
+  assert.equal((await bob('GET', url('/acquaintances'))).status, 403);
+});

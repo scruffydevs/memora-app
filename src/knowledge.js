@@ -9,6 +9,7 @@ import { q } from './db.js';
 import { buildFamily } from '../shared/family.js';
 import { layerOf } from './memory/layers.js';
 import { withFacts } from './people.js';
+import { syncAcquaintances } from './acquaintances.js';
 
 const locks = new Map(); // one rebuild at a time per patient
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -24,11 +25,15 @@ async function sources(id) {
                                 (SELECT COALESCE(json_agg(s.source_table), '[]') FROM memory_sources s WHERE s.memory_id=m.id) AS src
                            FROM memories m WHERE m.patient_id=$1 AND m.status='active' AND m.tier >= 1 ORDER BY m.id DESC LIMIT 300`, [id])).rows;
   const photos = (await q('SELECT contact_id, MAX(id) AS id FROM photos WHERE patient_id=$1 GROUP BY contact_id', [id])).rows;
-  return { patient, contacts, places, meds, prof, mems, photos };
+  // the people web: individuals noticed in what was written, what ties them to memories, and to each other
+  const acq = (await q("SELECT id, name, relation_hint, status, mentions, days, contact_id FROM acquaintances WHERE patient_id=$1 AND status <> 'dismissed' ORDER BY id", [id])).rows;
+  const acqMem = (await q("SELECT m.acquaintance_id, m.source_id FROM acquaintance_mentions m JOIN acquaintances a ON a.id=m.acquaintance_id WHERE a.patient_id=$1 AND m.source_table='memories' ORDER BY 1, 2", [id])).rows;
+  const acqLinks = (await q('SELECT a_id, b_id, type FROM acquaintance_links WHERE patient_id=$1 ORDER BY 1, 2', [id])).rows;
+  return { patient, contacts, places, meds, prof, mems, photos, acq, acqMem, acqLinks };
 }
 
 const fingerprintOf = (s) => crypto.createHash('md5').update(JSON.stringify([
-  s.patient.name, s.contacts, s.places, s.meds, s.prof.likes, s.prof.calming, s.mems.map((m) => [m.id, m.text, m.tier, m.subject_id]), s.photos.map((p) => [p.contact_id, p.id]),
+  s.patient.name, s.contacts, s.places, s.meds, s.prof.likes, s.prof.calming, s.mems.map((m) => [m.id, m.text, m.tier, m.subject_id]), s.photos.map((p) => [p.contact_id, p.id]), s.acq, s.acqMem, s.acqLinks,
 ])).digest('hex');
 
 async function rebuild(id, s, fingerprint) {
@@ -56,6 +61,10 @@ async function rebuild(id, s, fingerprint) {
     if (m.subject_type === 'contact' && m.subject_id) edge(k, `person:${m.subject_id}`, 'about', 'the memory is about this person');
     else edge(k, 'patient', 'about', 'the memory is about the patient');
   }
+  // people met day to day: each is one individual, with the memories about them and the people they are tied to
+  for (const a of s.acq) { node(`acq:${a.id}`, 'acquaintance', a.name, { relation: a.relation_hint, status: a.status, mentions: a.mentions, days: a.days, in_family_web: a.contact_id != null }, 'acquaintances'); edge('patient', `acq:${a.id}`, 'met', 'named in what was written'); }
+  for (const m of s.acqMem) edge(`memory:${m.source_id}`, `acq:${m.acquaintance_id}`, 'about', 'the memory names this person');
+  for (const l of s.acqLinks) edge(`acq:${l.a_id}`, `acq:${l.b_id}`, l.type, 'named together');
 
   await q('DELETE FROM kg_edges WHERE patient_id=$1', [id]);
   await q('DELETE FROM kg_nodes WHERE patient_id=$1', [id]);
@@ -90,5 +99,5 @@ export async function readKnowledge(id) {
 
 // Keeps every patient's store current in the background, so it is ready before anyone asks for it.
 export async function sweepKnowledge() {
-  for (const { id } of (await q('SELECT id FROM patients ORDER BY id')).rows) { try { await ensureKnowledge(id); } catch { /* one patient failing must not stop the rest */ } }
+  for (const { id } of (await q('SELECT id FROM patients ORDER BY id')).rows) { try { await syncAcquaintances(id); await ensureKnowledge(id); } catch { /* one patient failing must not stop the rest */ } }
 }

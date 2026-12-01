@@ -13,6 +13,7 @@ const TYPES = {
   contact: { label: 'Person', color: '#7DB7F0', plural: 'People' },
   place: { label: 'Place', color: '#86D4A0', plural: 'Places' },
   medicine: { label: 'Medicine', color: '#F5CD7A', plural: 'Medicines' },
+  acquaintance: { label: 'Person met', color: '#E3C26B', plural: 'People met' },
   memory: { label: 'Learned memory', color: '#F08A6A', plural: 'Learned memories' },
   entry: { label: 'Diary entry', color: '#B9B6B0', plural: 'Diary' },
   log: { label: 'Care log', color: '#93A3B5', plural: 'Care logs' },
@@ -20,7 +21,7 @@ const TYPES = {
   folder: { label: 'Folder', color: '#77746E', plural: 'Folders' },
 };
 const REVIEW = '#3DDC84';
-const ORDER = ['patient', 'file', 'field', 'contact', 'place', 'medicine', 'doc', 'folder', 'entry', 'log', 'observation', 'memory'];
+const ORDER = ['patient', 'file', 'field', 'contact', 'place', 'medicine', 'doc', 'folder', 'entry', 'log', 'observation', 'acquaintance', 'memory'];
 // The two layers: the patient file holds the raw data; memories are only what Memora learned from it.
 const LAYERS = { record: 'Patient file (raw data)', memory: 'Memories (learned)' };
 const nodeColor = (n) => (n.status === 'candidate' ? REVIEW : TYPES[n.type]?.color || '#999');
@@ -86,7 +87,7 @@ function Graph({ nodes, edges, selected, onSelect, focus, height }) {
     items.current = { nodes: ns, links: ls };
     sim.current?.stop();
     const s = forceSimulation(ns)
-      .force('link', forceLink(ls).id((d) => d.id).distance((l) => (l.type === 'has' ? 54 : l.type === 'holds' ? 60 : l.type === 'from' ? 46 : 72)).strength(0.5))
+      .force('link', forceLink(ls).id((d) => d.id).distance((l) => (l.type === 'has' ? 54 : l.type === 'holds' ? 60 : l.type === 'met' ? 80 : l.type === 'from' ? 46 : 72)).strength(0.5))
       .force('charge', forceManyBody().strength(-130).distanceMax(380))
       .force('x', forceX(0).strength(0.035)).force('y', forceY(0).strength(0.035)).force('center', forceCenter(0, 0))
       .force('collide', forceCollide().radius((d) => d.r + 2.5))

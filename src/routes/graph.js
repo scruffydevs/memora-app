@@ -3,6 +3,7 @@ import { q } from '../db.js';
 import { wrap } from '../util.js';
 import { requireTeamOrPatient } from '../auth.js';
 import { layerOf, FILE_FIELDS } from '../memory/layers.js';
+import { syncAcquaintances, readAcquaintances } from '../acquaintances.js';
 
 const r = Router(); // patient scope is checked by guardPatient on /patients/:id
 
@@ -120,6 +121,21 @@ r.get('/patients/:id/graph', requireTeamOrPatient, wrap(async (req, res) => {
     const c = /conflicts with #(\d+)/.exec(m.review_note || '');
     if (c && ids.has(`memory:${c[1]}`)) link(`memory:${m.id}`, `memory:${c[1]}`, 'conflicts');
   }
+
+  // People met day to day: each is one individual in the vault. Everything said or captured about them hangs under them, so a diary
+  // line that names Shakti and a memory learned from it both lead to the same note.
+  await syncAcquaintances(id);
+  const web = await readAcquaintances(id);
+  const acqMention = (await q("SELECT m.acquaintance_id, m.source_table, m.source_id FROM acquaintance_mentions m JOIN acquaintances a ON a.id=m.acquaintance_id WHERE a.patient_id=$1 AND a.status <> 'dismissed'", [id])).rows;
+  for (const p of web.people) {
+    node({ id: `acq:${p.id}`, type: 'acquaintance', layer: 'memory', label: p.name, status: p.status === 'noticed' ? 'candidate' : undefined, ts: p.last_seen,
+      text: [p.relation_hint && `${p.relation_hint[0].toUpperCase()}${p.relation_hint.slice(1)}`, `Named in ${p.mentions} place${p.mentions === 1 ? '' : 's'} on ${p.days} day${p.days === 1 ? '' : 's'}`, p.contact_id ? 'In the family web (People)' : p.status === 'noticed' ? 'Noticed automatically, waiting for a person to check' : 'Confirmed by a person'].filter(Boolean).join('. '),
+      meta: { relation: p.relation_hint, mentions: p.mentions, days: p.days, by: p.decided_by } });
+    link(me.id, `acq:${p.id}`, 'met');
+    if (p.contact_id) link(`acq:${p.id}`, `contact:${p.contact_id}`, 'same as');
+  }
+  for (const m of acqMention) link(`${m.source_table === 'entries' ? 'entry' : 'memory'}:${m.source_id}`, `acq:${m.acquaintance_id}`, m.source_table === 'entries' ? 'mentions' : 'about');
+  for (const l of web.links) link(`acq:${l.a_id}`, `acq:${l.b_id}`, l.type);
 
   const keep = edges.filter((e) => ids.has(e.source) && ids.has(e.target));
   const counts = {}; const layers = { record: 0, memory: 0 };
