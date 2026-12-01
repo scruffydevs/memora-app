@@ -438,3 +438,40 @@ test('voice diary: needs the key and the patient agreeing, answers a question, w
   assert.ok((await q("SELECT COUNT(*)::int AS n FROM receipts WHERE patient_id=$1 AND question='Voice diary turn'", [P.id])).rows[0].n >= 3);
   _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
 });
+
+test('always supportive: a passed-away person is never denied, corrections are scrubbed, the caregiver is told, and the family feeds the answers', async () => {
+  const { findMismatch, scrub, comfortReply, passedPeople, RULES } = await import('../src/supportive.js');
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  const gone = [{ id: 1, name: 'Raghav Rao', relationship: 'Husband, late' }, { id: 2, name: 'Meera', relationship: 'Daughter' }];
+  const passed = await passedPeople(gone);
+  assert.deepEqual(passed.map((c) => c.name), ['Raghav Rao']);
+  assert.equal(findMismatch('When is Raghav coming home?', passed).first, 'Raghav');
+  assert.equal(findMismatch('Where is Raghav today', passed).kind, 'passed');
+  assert.equal(findMismatch('I miss Raghav', passed), null, 'remembering is not a mismatch');
+  assert.equal(findMismatch('Meera is coming today', passed), null, 'someone who is alive is not a mismatch');
+  assert.ok(!/passed|died|dead|no longer|actually|wrong/i.test(comfortReply({ kind: 'passed', first: 'Raghav' })), 'the comfort never states the loss');
+  assert.match(RULES, /Never correct/);
+  for (const bad of ['Actually, he passed away in 2019.', 'No, that is not true.', 'You already told me that.', 'He died last year.', 'That is not correct.', 'You have forgotten.', 'It is the dementia.']) assert.equal(scrub(bad).ok, false, bad);
+  for (const good of ['Meera visits on Sundays and brings flowers.', 'Let us have some tea together.', 'That sounds lovely. Tell me more.']) assert.equal(scrub(good).ok, true, good);
+
+  // on the voice route: Raghav has passed away in the records
+  _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3') });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  await admin('PUT', url('/intake'), { answers: { 'consent.voice': true } });
+  await q("INSERT INTO contacts (patient_id, name, relationship) VALUES ($1,'Raghav Rao','Husband, late')", [P.id]);
+  const entriesBefore = (await q('SELECT COUNT(*)::int AS n FROM entries WHERE patient_id=$1', [P.id])).rows[0].n;
+  const out = (await admin('POST', url('/voice/turn'), { text: 'When is Raghav coming home today?' })).json;
+  assert.equal(out.kind, 'comfort');
+  assert.ok(!/passed|died|dead|no longer|actually|wrong|not true/i.test(out.reply), out.reply);
+  assert.equal((await q('SELECT COUNT(*)::int AS n FROM entries WHERE patient_id=$1', [P.id])).rows[0].n, entriesBefore, 'a mistaken belief is not written down as a fact');
+  const note = (await q("SELECT text, logged_by FROM care_logs WHERE patient_id=$1 AND logged_by='Voice diary' ORDER BY id DESC LIMIT 1", [P.id])).rows[0];
+  assert.match(note.text, /Raghav Rao/); assert.match(note.text, /not corrected/);
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+
+  // the family web feeds the answer: a question about a person brings that person in as a cited chunk
+  let sentMessages;
+  const res = await answerQuestion({ patientId: P.id, question: 'Who is Meera?', supportive: true }, { callModel: async (m) => { sentMessages = m; const id = /\[P(\d+)\]/.exec(m[1].content)?.[1]; return `Meera is your daughter [P${id}].`; } });
+  assert.match(sentMessages[1].content, /\[P\d+\]/, 'a person chunk is in the context');
+  assert.ok(sentMessages[0].content.includes('Never correct'), 'the supportive rules are in the prompt');
+  assert.ok(res.used.people.length === 1 && !/IDK|don't know/i.test(res.answer), 'a person citation is accepted');
+});

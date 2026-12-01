@@ -6,6 +6,7 @@ import { record } from '../activity.js';
 import { engine } from '../memory/engine.js';
 import { answerQuestion } from '../ask.js';
 import { voiceEnabled, transcribe, speak, isQuestion, speakable } from '../voice.js';
+import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../supportive.js';
 
 const r = Router(); // a patient reaches only their own record (guardPatient on /patients/:id)
 const AUDIO = /^data:(audio\/[a-z0-9.+-]+)(?:;codecs=[a-z0-9.,+-]+)?;base64,([A-Za-z0-9+/=]+)$/i;
@@ -44,13 +45,21 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
   } else if (typeof req.body?.text === 'string') heard = req.body.text.trim().slice(0, 1000);
   else return res.status(400).json({ error: 'audio_required' });
 
+  // Always supportive: if they speak of someone who has passed away as if they were here, go along with it, write nothing down
+  // as fact, and tell the caregiver quietly. They are never corrected.
+  const contacts = (await q('SELECT id, name, relationship FROM contacts WHERE patient_id=$1', [id])).rows;
+  const mismatch = heard ? findMismatch(heard, await passedPeople(contacts)) : null;
+  const tellCaregiver = (text) => q("INSERT INTO care_logs (patient_id, kind, text, logged_by) VALUES ($1,'note',$2,'Voice diary')", [id, text]);
+
   let kind = 'unclear'; let reply; let cited = null;
   if (!heard) reply = 'I did not catch that. Could you say it again?';
+  else if (mismatch) { kind = 'comfort'; reply = comfortReply(mismatch); await tellCaregiver(careNote(mismatch)); }
   else if (isQuestion(heard)) {
     kind = 'question';
-    const out = await answerQuestion({ patientId: id, question: heard });
+    const out = await answerQuestion({ patientId: id, question: heard, supportive: true });
     cited = out.used || null;
     reply = out.answer && !/^I don.?t know/i.test(out.answer) ? speakable(out.answer) : 'I am not sure about that yet. I will ask your family to tell me more.';
+    if (!scrub(reply).ok) { reply = comfortReply(null); await tellCaregiver(careNote(null, 'held_back')); } // never let a correction reach their ears
   } else { // something they want remembered: it goes in the diary as their own words, and waits for a caregiver to confirm what is learned from it
     kind = 'note';
     const row = (await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now(), $2, 'voice', 1) RETURNING id", [id, heard])).rows[0];
@@ -69,7 +78,7 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
   await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
     [id, 'Voice diary turn', 0, 'elevenlabs (synthetic or volunteer data only)',
       `${audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
-  record('voice', id, kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
+  record('voice', id, kind === 'comfort' ? 'A spoken turn was answered with comfort; the caregiver was told' : kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
   res.json({ heard, kind, reply, audio, cited });
 }));
 
