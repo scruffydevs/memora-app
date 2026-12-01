@@ -119,7 +119,7 @@ export default function Memory({ pid }) {
         <Btn onClick={() => setAdding((a) => !a)}>{adding ? 'Close' : '+ Add a memory'}</Btn>
       </div>
       {msg && <Notice tone={msg.tone}>{msg.t}</Notice>}
-      <Candidates pid={pid} onChanged={reload} />
+      <Candidates pid={pid} onChanged={reload} canAddPeople />
 
       {adding && (
         <Card className="p-5 space-y-4 border-terra/40">

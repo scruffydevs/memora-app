@@ -641,3 +641,37 @@ test('voice settings: the team and a caregiver change everything, the patient on
   assert.equal((await get()).settings.voice_name, 'Sarah', 'reset goes back to the default');
   _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
 });
+
+test('the caregiver review queue: sources and an automatic check, fix the wording, an optional AI second opinion that only advises, a new person pointed out', async () => {
+  const { _setCheckModelForTests } = await import('../src/routes/memory.js');
+  say([{ text: 'The patient met a new person named Shakti today', kind: 'event', predicate: 'event', about: 'patient' }]);
+  const ing = await alice('POST', url('/memories/ingest'), { text: 'Today I met a new person. His name is Shakti. He is my friend.', speaker: 'patient' });
+  assert.equal(ing.status, 201);
+  const list = (await alice('GET', url('/memories/candidates'))).json;
+  const c = list.find((x) => /Shakti/.test(x.text));
+  assert.ok(c, 'a caregiver sees it waiting');
+  assert.equal(c.speaker, 'patient'); assert.match(c.source_text, /His name is Shakti/); assert.equal(c.source_kind, 'voice');
+  assert.equal(c.check, 'supported'); assert.equal(c.new_person, 'Shakti', 'a name that is not in People yet is pointed out');
+
+  // the AI second opinion is advice only, needs the service, masks names, and leaves a receipt
+  assert.equal((await alice('POST', `/api/memories/${c.id}/ai-check`)).status, 503, 'not set up: no AI check');
+  process.env.OPENROUTER_API_KEY = 'test-key'; delete process.env.PORTFOLIO_AI;
+  let sent;
+  _setCheckModelForTests(async (m) => { sent = m; return JSON.stringify({ verdict: 'supported', reason: 'The diary line says so.' }); });
+  const ai = (await alice('POST', `/api/memories/${c.id}/ai-check`)).json;
+  assert.equal(ai.verdict, 'supported'); assert.match(ai.reason, /diary line/);
+  assert.match(sent[1].content, /Statement:/);
+  assert.equal((await q("SELECT status FROM memories WHERE id=$1", [c.id])).rows[0].status, 'candidate', 'the AI never confirms anything');
+  assert.ok((await q("SELECT COUNT(*)::int AS n FROM receipts WHERE patient_id=$1 AND question LIKE 'Second opinion%'", [P.id])).rows[0].n >= 1);
+  _setCheckModelForTests(async () => 'not json'); assert.equal((await alice('POST', `/api/memories/${c.id}/ai-check`)).status, 422);
+  _setCheckModelForTests(); process.env.OPENROUTER_API_KEY = ''; process.env.PORTFOLIO_AI = 'off';
+
+  // a person confirms with their own wording
+  const ok = await alice('POST', `/api/memories/${c.id}/confirm`, { text: 'The patient met a friend named Shakti today' });
+  assert.equal(ok.status, 200);
+  const row = (await q('SELECT status, text FROM memories WHERE id=$1', [c.id])).rows[0];
+  assert.deepEqual([row.status, row.text], ['active', 'The patient met a friend named Shakti today']);
+  assert.equal((await alice('POST', `/api/memories/${c.id}/confirm`, { text: 'Something else entirely' })).status >= 400, true, 'a confirmed memory cannot be reworded this way');
+  assert.equal((await q('SELECT text FROM memories WHERE id=$1', [c.id])).rows[0].text, 'The patient met a friend named Shakti today');
+  assert.equal((await bob('GET', url('/memories/candidates'))).status, 403, 'a caregiver who is not connected sees nothing');
+});
