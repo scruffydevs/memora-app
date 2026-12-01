@@ -80,7 +80,7 @@ export const requireAdmin = (req, res, next) => (req.user?.role === 'admin' ? ne
 export const requireTeamOrPatient = (req, res, next) => (['admin', 'patient'].includes(req.user?.role) ? next() : res.status(403).json({ error: 'forbidden' }));
 
 // A patient can read their own data and review the memories waiting for them. Everything else is closed to them.
-const PATIENT_MAY = [/^\/memories\/\d+\/(confirm|reject|feedback)$/, /^\/patients\/\d+\/voice\/turn$/];
+const PATIENT_MAY = [/^\/memories\/\d+\/(confirm|reject|feedback)$/, /^\/patients\/\d+\/voice\/(turn|nudge)$/];
 export const patientReadOnly = (req, res, next) => {
   if (req.user?.role !== 'patient' || req.method === 'GET' || PATIENT_MAY.some((re) => re.test(req.path))) return next();
   res.status(403).json({ error: 'read_only' });

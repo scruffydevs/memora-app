@@ -511,3 +511,61 @@ test('the knowledge store builds itself, rebuilds only when sources change, link
   assert.equal((await admin('GET', '/api/patients/99999/knowledge')).status, 404);
   const copy = await readKnowledge(P.id); assert.equal(copy.nodes.length, after.nodes.length);
 });
+
+test('recall practice: Memora waits and encourages, nudges only after the team\'s waiting time, builds up gently, and praises a recall', async () => {
+  const { nudgeText, isRecallAttempt, isHelpRequest } = await import('../src/recall.js');
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3') });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  await admin('PUT', url('/intake'), { answers: { 'consent.voice': true } });
+  const lakshmi = (await q("INSERT INTO contacts (patient_id, name, relationship, mention, circle) VALUES ($1,'Sushila Bai','Neighbour','Brings jasmine on Fridays','other') RETURNING id", [P.id])).rows[0];
+  const turn = async (text) => (await admin('POST', url('/voice/turn'), { text })).json;
+  const nudge = async () => admin('POST', url('/voice/nudge'));
+
+  // pure pieces
+  assert.equal(isRecallAttempt("I know her, what's her name?"), true);
+  assert.equal(isRecallAttempt('The tea was lovely today'), false);
+  assert.equal(isHelpRequest('Please give me a hint'), true);
+  const c = { name: 'Sushila Bai', relationship: 'Neighbour', mention: 'Brings jasmine on Fridays', circle: 'other' };
+  const lines = [1, 2, 3].map((l) => nudgeText(l, c));
+  assert.ok(lines.every((t) => !/Sushila/.test(t)), 'the name is not given before the last level');
+  assert.match(lines[2], /starts with S/); assert.match(lines[1], /jasmine/i); assert.match(nudgeText(4, c), /Sushila Bai/);
+
+  // the team sets the rules
+  assert.equal((await alice('PUT', url('/recall-settings'), { wait_seconds: 1 })).status, 403, 'only the team changes them');
+  const set = (await admin('PUT', url('/recall-settings'), { wait_seconds: 20, max_levels: 4, daily_limit: 5 })).json;
+  assert.deepEqual([set.wait_seconds, set.max_levels, set.daily_limit], [20, 4, 5]);
+  assert.equal((await admin('PUT', url('/recall-settings'), { wait_seconds: 9999 })).json.wait_seconds, 120, 'out of range values are held to the limits');
+  await admin('PUT', url('/recall-settings'), { wait_seconds: 20, max_levels: 4 });
+
+  // trying to remember: encouraged, nothing given away
+  const t1 = await turn('I know that lady who brings jasmine on Fridays, what is her name?');
+  assert.equal(t1.kind, 'recall'); assert.equal(t1.recall.active, true); assert.equal(t1.recall.wait_seconds, 20);
+  assert.ok(!/Sushila/.test(t1.reply));
+  // too early: refused by the server, whatever the phone does
+  const early = await nudge();
+  assert.equal(early.status, 409); assert.ok(early.json.remaining > 0);
+
+  // after the waiting time, one nudge at a time, a little stronger each time
+  const wait = () => q("UPDATE recall_sessions SET started_at=now() - interval '60 seconds', touched_at=now() - interval '60 seconds', last_nudge_at=CASE WHEN last_nudge_at IS NULL THEN NULL ELSE now() - interval '60 seconds' END WHERE patient_id=$1 AND ended_at IS NULL", [P.id]);
+  await wait();
+  const n1 = (await nudge()).json; assert.equal(n1.kind, 'nudge'); assert.ok(!/Sushila/.test(n1.reply)); assert.equal(n1.recall.active, true);
+  assert.equal((await nudge()).status, 409, 'the next nudge waits again');
+  await wait(); const n2 = (await nudge()).json; assert.match(n2.reply, /jasmine/i);
+  // asking for help is the patient's own choice: answered at once
+  const asked = await turn('Please give me a hint');
+  assert.equal(asked.kind, 'nudge'); assert.match(asked.reply, /starts with S/);
+  // saying the name ends it with praise
+  const done = await turn('Oh, it is Sushila!');
+  assert.equal(done.kind, 'recalled'); assert.match(done.reply, /Well done/);
+  assert.equal((await nudge()).status, 404, 'no attempt is open any more');
+  const note = (await q("SELECT text FROM care_logs WHERE patient_id=$1 AND text LIKE 'Recall practice%' ORDER BY id DESC LIMIT 1", [P.id])).rows[0];
+  assert.match(note.text, /remembered Sushila Bai with 3 nudges/);
+
+  // switched off: no recall handling, no nudges
+  await admin('PUT', url('/recall-settings'), { enabled: false });
+  const off = await turn('I know her, what is her name?');
+  assert.notEqual(off.kind, 'recall');
+  await admin('PUT', url('/recall-settings'), { enabled: true });
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY; void lakshmi;
+});

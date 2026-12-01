@@ -5,6 +5,7 @@ import { engine } from './memory/engine.js';
 import { buildFamily } from '../shared/family.js';
 import { contextPool, matchSeeds, spread } from '../web/src/familyWeb.js';
 import { RULES } from './supportive.js';
+import { withFacts } from './people.js';
 
 const SYSTEM = [
   'You answer questions about one person\'s own life, using ONLY the context given.',
@@ -31,7 +32,8 @@ async function familyChunks(patientId, question) {
   if (!patient) return [];
   const contacts = (await q('SELECT id, name, relationship, designation, circle, mention FROM contacts WHERE patient_id=$1 ORDER BY id', [patientId])).rows;
   if (!contacts.length) return [];
-  const fam = buildFamily({ patient, contacts, places: [], likes: [], calming: [], memories: [], entries: [] });
+  const fam0 = buildFamily({ patient, contacts, places: [], likes: [], calming: [], memories: [], entries: [] });
+  const fam = { ...fam0, people: withFacts(fam0.people, contacts) };
   const seeds = matchSeeds(question, fam.people.filter((p) => p.relation !== 'Patient'));
   if (!seeds.length) return [];
   const pool = contextPool(fam.people, fam.edges, spread(fam.edges, seeds), { limit: 8 });

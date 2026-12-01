@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { q } from '../db.js';
 import { wrap } from '../util.js';
-import { requireTeamOrPatient, rateLimit } from '../auth.js';
+import { requireTeamOrPatient, requireAdmin, rateLimit, audit } from '../auth.js';
+import { getSettings, saveSettings, nudgeNow, recallTurn } from '../recall.js';
 import { record } from '../activity.js';
 import { engine } from '../memory/engine.js';
 import { answerQuestion } from '../ask.js';
@@ -18,6 +19,16 @@ const consented = async (id) => {
   const row = (await q('SELECT answers FROM patient_intake WHERE patient_id=$1', [id])).rows[0];
   return row?.answers?.['consent.voice'] === true;
 };
+
+// Say a reply aloud and keep a receipt of what left the vault. If the speech service fails, the words still come back to be read.
+async function say(id, reply, audioBytes) {
+  let audio = null;
+  try { audio = `data:audio/mpeg;base64,${(await speak(reply)).toString('base64')}`; } catch { /* the words still come back */ }
+  await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
+    [id, 'Voice diary turn', 0, 'elevenlabs (synthetic or volunteer data only)',
+      `${audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
+  return audio;
+}
 
 r.get('/patients/:id/voice/status', requireTeamOrPatient, wrap(async (req, res) => {
   const id = Number(req.params.id);
@@ -52,8 +63,12 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
   const mismatch = heard ? findMismatch(heard, await passedPeople(contacts)) : null;
   const tellCaregiver = (text) => q("INSERT INTO care_logs (patient_id, kind, text, logged_by) VALUES ($1,'note',$2,'Voice diary')", [id, text]);
 
-  let kind = 'unclear'; let reply; let cited = null;
+  // Recall practice: if they are trying to remember someone, encourage and wait. Nudges follow the team's waiting time, never sooner.
+  const rc = heard ? await recallTurn(id, heard) : null;
+
+  let kind = 'unclear'; let reply; let cited = null; let recall = null;
   if (!heard) reply = 'I did not catch that. Could you say it again?';
+  else if (rc) { kind = rc.kind; reply = rc.reply; recall = rc.recall; }
   else if (mismatch) { kind = 'comfort'; reply = comfortReply(mismatch); await tellCaregiver(careNote(mismatch)); }
   else if (isQuestion(heard)) {
     kind = 'question';
@@ -74,14 +89,37 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
     reply = 'Thank you. I have written that down.';
   }
 
-  let audio = null;
-  try { audio = `data:audio/mpeg;base64,${(await speak(reply)).toString('base64')}`; } catch { /* the words still come back, to be read on screen */ }
-  await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
-    [id, 'Voice diary turn', 0, 'elevenlabs (synthetic or volunteer data only)',
-      `${audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
-  record('voice', id, kind === 'comfort' ? 'A spoken turn was answered with comfort; the caregiver was told' : kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
+  const audio = await say(id, reply, audioBytes);
+  record('voice', id, kind === 'recall' || kind === 'nudge' || kind === 'recalled' ? 'Recall practice: a spoken turn' : kind === 'comfort' ? 'A spoken turn was answered with comfort; the caregiver was told' : kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
   void ensureKnowledge(id).catch(() => {}); // what was just said may have changed what Memora knows
-  res.json({ heard, kind, reply, audio, cited });
+  res.json({ heard, kind, reply, audio, cited, recall });
+}));
+
+// A nudge the phone asks for once the waiting time has passed with no answer. The server holds the clock and the rules,
+// so a phone that asks too early gets nothing: Memora never nudges before the team's waiting time.
+r.post('/patients/:id/voice/nudge', requireTeamOrPatient, rateLimit((req) => `nudge|${req.user.id}`, { max: 20, windowMs: 60 * 1000 }), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!voiceEnabled()) return res.status(503).json({ error: 'voice_not_available' });
+  if (!(await consented(id))) return res.status(403).json({ error: 'voice_consent_required' });
+  const n = await nudgeNow(id);
+  if (!n.ok) return res.status(n.error === 'too_soon' ? 409 : 404).json({ error: n.error, remaining: n.remaining ?? null });
+  const audio = await say(id, n.reply, 0);
+  record('voice', id, 'Recall practice: a gentle nudge was given after the waiting time');
+  res.json({ kind: 'nudge', reply: n.reply, audio, recall: { active: !n.done, wait_seconds: n.wait_seconds ?? null } });
+}));
+
+// What the team has set for recall practice. The team changes it; the patient and the team can read it.
+r.get('/patients/:id/recall-settings', requireTeamOrPatient, wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await q('SELECT 1 FROM patients WHERE id=$1', [id])).rows.length) return res.status(404).json({ error: 'not_found' });
+  res.json(await getSettings(id));
+}));
+r.put('/patients/:id/recall-settings', requireAdmin, wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await q('SELECT 1 FROM patients WHERE id=$1', [id])).rows.length) return res.status(404).json({ error: 'not_found' });
+  const out = await saveSettings(id, req.body || {}, req.user.name);
+  await audit(req.user.id, 'recall_settings_changed', id, `wait ${out.wait_seconds}s, up to ${out.max_levels} levels`);
+  res.json(out);
 }));
 
 export default r;

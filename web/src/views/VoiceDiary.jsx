@@ -23,7 +23,23 @@ export default function VoiceDiary({ pid, name, greet = true }) {
   const [err, setErr] = useState('');
   const [replay, setReplay] = useState(null); // a reply the phone would not play by itself
   const rec = useRef(null); const stream = useRef(null); const timers = useRef([]); const audioEl = useRef(null); const ctx = useRef(null);
-  useEffect(() => () => { cleanup(); audioEl.current?.pause(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const nudgeTimer = useRef(null); const busyRef = useRef(false);
+  useEffect(() => () => { cleanup(); clearTimeout(nudgeTimer.current); audioEl.current?.pause(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Recall practice: while they are trying to remember someone, Memora waits. Only after the waiting time the team set, with no
+  // answer, does it ask the server for one gentle nudge. The server keeps the clock, so asking early gets nothing.
+  function scheduleNudge(seconds) {
+    clearTimeout(nudgeTimer.current);
+    nudgeTimer.current = setTimeout(async () => {
+      if (busyRef.current) return scheduleNudge(3);
+      try {
+        const out = await api.post(`/api/patients/${pid}/voice/nudge`);
+        setHeard(''); setReply(out.reply);
+        if (out.audio) await play(out.audio);
+        if (out.recall?.active && out.recall.wait_seconds) scheduleNudge(out.recall.wait_seconds + 1);
+      } catch (e) { if (e.message === 'too_soon') scheduleNudge(5); /* anything else: the attempt is over */ }
+    }, seconds * 1000);
+  }
 
   function cleanup() {
     timers.current.forEach((t) => clearTimeout(t) || clearInterval(t)); timers.current = [];
@@ -32,7 +48,7 @@ export default function VoiceDiary({ pid, name, greet = true }) {
   }
 
   async function start() {
-    setErr(''); setReplay(null);
+    setErr(''); setReplay(null); clearTimeout(nudgeTimer.current); // they are talking again: no nudge while they try
     audioEl.current = audioEl.current || new Audio(); // made on the tap, so the phone lets the reply play later
     audioEl.current.pause();
     try {
@@ -70,6 +86,7 @@ export default function VoiceDiary({ pid, name, greet = true }) {
       const audio = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(blob); });
       const out = await api.post(`/api/patients/${pid}/voice/turn`, { audio });
       setHeard(out.heard); setReply(out.reply);
+      if (out.recall?.active && out.recall.wait_seconds) scheduleNudge(out.recall.wait_seconds + 2);
       if (out.audio) await play(out.audio); else setPhase('idle');
     } catch (e) { setPhase('idle'); setErr(e.message === 'could_not_hear' ? 'I could not hear that. Please try again.' : e.message); }
   }
@@ -81,6 +98,7 @@ export default function VoiceDiary({ pid, name, greet = true }) {
     try { await el.play(); } catch { setPhase('idle'); setReplay(src); }
   }
 
+  busyRef.current = phase === 'listening' || phase === 'thinking';
   const tap = () => {
     if (phase === 'idle') start();
     else if (phase === 'listening') stop();

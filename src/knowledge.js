@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { q } from './db.js';
 import { buildFamily } from '../shared/family.js';
 import { layerOf } from './memory/layers.js';
+import { withFacts } from './people.js';
 
 const locks = new Map(); // one rebuild at a time per patient
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -31,7 +32,8 @@ const fingerprintOf = (s) => crypto.createHash('md5').update(JSON.stringify([
 ])).digest('hex');
 
 async function rebuild(id, s, fingerprint) {
-  const fam = buildFamily({ patient: { ...s.patient, photo_id: s.photos.find((p) => p.contact_id == null)?.id ?? null }, contacts: s.contacts.map((c) => ({ ...c, photo_id: s.photos.find((p) => p.contact_id === c.id)?.id ?? null })), places: [], likes: [], calming: [], memories: [], entries: [] });
+  const fam0 = buildFamily({ patient: { ...s.patient, photo_id: s.photos.find((p) => p.contact_id == null)?.id ?? null }, contacts: s.contacts.map((c) => ({ ...c, photo_id: s.photos.find((p) => p.contact_id === c.id)?.id ?? null })), places: [], likes: [], calming: [], memories: [], entries: [] });
+  const fam = { ...fam0, people: withFacts(fam0.people, s.contacts) };
   const nodes = []; const edges = []; const keys = new Set();
   const node = (key, kind, label, attrs, source) => { if (!keys.has(key)) { keys.add(key); nodes.push({ key, kind, label: clip(label, 120), attrs, source }); } };
   const edge = (a, b, type, provenance) => { if (keys.has(a) && keys.has(b)) edges.push({ a, b, type, provenance }); };

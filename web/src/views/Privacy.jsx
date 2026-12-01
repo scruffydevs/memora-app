@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { api } from '../api.js';
 import { Btn, Card, Chip, H2, Notice, Toggle, useAsync } from '../ui.jsx';
 import CareTeam from './CareTeam.jsx';
+import RecallSettings from './RecallSettings.jsx';
 
 // editable = the Memora team's consent page (switches). Caregivers see the same facts, read-only.
 export default function Privacy({ pid, me, onMeChange, editable = false }) {
@@ -55,12 +56,14 @@ export default function Privacy({ pid, me, onMeChange, editable = false }) {
 
       {editable && !encryptionReady && <Notice tone="gold">Setup: photo storage needs an encryption key on the server before photos can be saved.</Notice>}
 
+      {editable && <RecallSettings pid={pid} />}
+
       <Card className="p-6">
         <H2>What is stored</H2>
         <ul className="space-y-2 list-disc pl-5">
           <li>The profile, people and care logs.</li>
           <li><b>{photos.data?.length ?? 0}</b> encrypted photo(s), only shown in this app.</li>
-          <li>None of it is sent to an AI model.</li>
+          <li>Nothing is sent to an AI or speech service except as agreed in onboarding (sample data only in this prototype).</li>
         </ul>
       </Card>
     </div>
