@@ -1,0 +1,76 @@
+import { Router } from 'express';
+import { q } from '../db.js';
+import { wrap } from '../util.js';
+import { requireTeamOrPatient, rateLimit } from '../auth.js';
+import { record } from '../activity.js';
+import { engine } from '../memory/engine.js';
+import { answerQuestion } from '../ask.js';
+import { voiceEnabled, transcribe, speak, isQuestion, speakable } from '../voice.js';
+
+const r = Router(); // a patient reaches only their own record (guardPatient on /patients/:id)
+const AUDIO = /^data:(audio\/[a-z0-9.+-]+)(?:;codecs=[a-z0-9.,+-]+)?;base64,([A-Za-z0-9+/=]+)$/i;
+
+// The patient agreed to voice when the team switched it on in onboarding (Sharing and consent). Audio and the spoken
+// reply go to a speech service, so nothing is sent without it.
+const consented = async (id) => {
+  const row = (await q('SELECT answers FROM patient_intake WHERE patient_id=$1', [id])).rows[0];
+  return row?.answers?.['consent.voice'] === true;
+};
+
+r.get('/patients/:id/voice/status', requireTeamOrPatient, wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const p = (await q('SELECT id FROM patients WHERE id=$1', [id])).rows[0];
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  const name = (await q('SELECT preferred_name FROM patient_profiles WHERE patient_id=$1', [id])).rows[0]?.preferred_name || null;
+  res.json({ available: voiceEnabled(), consent: await consented(id), name });
+}));
+
+// One spoken turn: hear it, then either answer it from what Memora knows or write it in the diary, and say the reply aloud.
+// Body: { audio: "data:audio/webm;base64,..." } (or { text } where there is no microphone).
+r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voice|${req.user.id}`, { max: 30, windowMs: 60 * 1000 }), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!voiceEnabled()) return res.status(503).json({ error: 'voice_not_available' });
+  if (!(await consented(id))) return res.status(403).json({ error: 'voice_consent_required' });
+
+  let heard = '';
+  let audioBytes = 0;
+  if (typeof req.body?.audio === 'string') {
+    const m = AUDIO.exec(req.body.audio);
+    if (!m) return res.status(400).json({ error: 'audio_required' });
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length > 2_000_000) return res.status(413).json({ error: 'too_large' });
+    audioBytes = buf.length;
+    try { heard = await transcribe(buf, m[1]); } catch { return res.status(422).json({ error: 'could_not_hear' }); }
+  } else if (typeof req.body?.text === 'string') heard = req.body.text.trim().slice(0, 1000);
+  else return res.status(400).json({ error: 'audio_required' });
+
+  let kind = 'unclear'; let reply; let cited = null;
+  if (!heard) reply = 'I did not catch that. Could you say it again?';
+  else if (isQuestion(heard)) {
+    kind = 'question';
+    const out = await answerQuestion({ patientId: id, question: heard });
+    cited = out.used || null;
+    reply = out.answer && !/^I don.?t know/i.test(out.answer) ? speakable(out.answer) : 'I am not sure about that yet. I will ask your family to tell me more.';
+  } else { // something they want remembered: it goes in the diary as their own words, and waits for a caregiver to confirm what is learned from it
+    kind = 'note';
+    const row = (await q("INSERT INTO entries (patient_id, ts, text, source, tier) VALUES ($1, now(), $2, 'voice', 1) RETURNING id", [id, heard])).rows[0];
+    const contacts = (await q('SELECT id, name FROM contacts WHERE patient_id=$1', [id])).rows;
+    for (const c of contacts) {
+      const first = c.name.split(/\s+/).find((p) => p.length > 2 && !/^(dr|mr|mrs|ms)\.?$/i.test(p));
+      const alts = [c.name, first].filter(Boolean).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+      if (new RegExp(`\\b(${alts})\\b`, 'i').test(heard)) await q('INSERT INTO entry_contacts (entry_id, contact_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [row.id, c.id]);
+    }
+    void engine.onEntrySaved(row.id, 'patient');
+    reply = 'Thank you. I have written that down.';
+  }
+
+  let audio = null;
+  try { audio = `data:audio/mpeg;base64,${(await speak(reply)).toString('base64')}`; } catch { /* the words still come back, to be read on screen */ }
+  await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
+    [id, 'Voice diary turn', 0, 'elevenlabs (synthetic or volunteer data only)',
+      `${audioBytes ? `${Math.round(audioBytes / 1024)} KB of spoken audio` : 'typed words'} sent to be transcribed, and the ${reply.length}-character reply sent to be spoken. Audio cannot be masked, so this runs only with the patient's agreement.`, false]);
+  record('voice', id, kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
+  res.json({ heard, kind, reply, audio, cited });
+}));
+
+export default r;

@@ -399,3 +399,42 @@ test('deleting a patient needs their code, removes everything about them, and le
   for (const t of ['contacts', 'entries', 'patient_profiles']) assert.equal((await q(`SELECT COUNT(*)::int AS n FROM ${t} WHERE patient_id=$1`, [v.id])).rows[0].n, 0, t);
   assert.equal((await admin('GET', url('/family-web'))).status, 200, 'another patient is untouched');
 });
+
+test('voice diary: needs the key and the patient agreeing, answers a question, writes a statement in the diary, patient only for their own record', async () => {
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  const heard = []; const said = [];
+  _setVoiceForTests({ transcribe: async () => 'unused', speak: async (t) => { said.push(t); return Buffer.from('mp3'); } });
+  const turn = (client, body, id = P.id) => client('POST', url('/voice/turn', id), body);
+
+  delete process.env.ELEVENLABS_API_KEY;
+  assert.equal((await turn(admin, { text: 'hello' })).status, 503, 'no key, no voice');
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  assert.equal((await admin('GET', url('/voice/status'))).json.available, true);
+  assert.equal((await turn(admin, { text: 'hello' })).status, 403, 'the patient has not agreed yet');
+  await admin('PUT', url('/intake'), { answers: { 'consent.voice': true } });
+  assert.equal((await admin('GET', url('/voice/status'))).json.consent, true);
+
+  // a statement goes in the diary as the patient's own voice
+  const note = await turn(admin, { text: 'Meera brought me flowers today.' });
+  assert.equal(note.status, 200); assert.equal(note.json.kind, 'note');
+  assert.match(note.json.audio, /^data:audio\/mpeg;base64,/);
+  const e = (await q("SELECT source, tier FROM entries WHERE patient_id=$1 AND text LIKE 'Meera brought me flowers%'", [P.id])).rows[0];
+  assert.deepEqual([e.source, e.tier], ['voice', 1]);
+
+  // a question is answered, spoken without citation tags, and an unknown one is said gently
+  const ask = await turn(admin, { text: 'Who is Meera?' });
+  assert.equal(ask.json.kind, 'question'); assert.ok(!/\[[ME]\d+\]/.test(ask.json.reply));
+  assert.ok(said.length >= 2, 'the reply was spoken');
+  assert.equal((await turn(admin, { text: '' })).json.kind, 'unclear');
+
+  // audio goes through the speech-to-text step
+  _setVoiceForTests({ transcribe: async (buf, mime) => { heard.push([buf.length, mime]); return 'What do I like?'; }, speak: async () => Buffer.from('mp3') });
+  const spoken = await turn(admin, { audio: `data:audio/webm;codecs=opus;base64,${Buffer.from('fake audio').toString('base64')}` });
+  assert.equal(spoken.json.heard, 'What do I like?'); assert.deepEqual(heard[0], [10, 'audio/webm']);
+  assert.equal((await turn(admin, { audio: 'not audio' })).status, 400);
+  assert.equal((await alice('POST', url('/voice/turn'), { text: 'hi' })).status, 403, 'a caregiver has no voice diary');
+
+  // every turn leaves a receipt saying what was sent
+  assert.ok((await q("SELECT COUNT(*)::int AS n FROM receipts WHERE patient_id=$1 AND question='Voice diary turn'", [P.id])).rows[0].n >= 3);
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});

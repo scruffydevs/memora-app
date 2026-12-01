@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { api } from './api.js';
 import { useSession } from './session.js';
-import { Brand, WrongArea } from './Auth.jsx';
-import { Btn, Card, Chip, Field, Notice, useAsync } from './ui.jsx';
+import { WrongArea } from './Auth.jsx';
+import PatientSignIn from './PatientSignIn.jsx';
+import VoiceDiary from './views/VoiceDiary.jsx';
+import { Btn, Card, Chip, useAsync } from './ui.jsx';
+import { api } from './api.js';
 import { Link } from './router.jsx';
 import Vault from './views/Vault.jsx';
 import Portfolio from './views/Portfolio.jsx';
@@ -14,45 +16,15 @@ import FamilyWeb from './views/FamilyWeb.jsx';
 // /patient: the patient's own section. They sign in with their patient code and a PIN the team set, and see everything
 // Memora holds about them: the vault, their portfolio, their data, and how Memora remembers. They can review what is waiting
 // for them; nothing else can be changed from here. The team can open it for any patient (/patient/<id>) to see what they see.
-function SignIn({ onAuthed }) {
-  const [code, setCode] = useState('');
-  const [pin, setPin] = useState('');
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const submit = async (e) => {
-    e.preventDefault(); setErr('');
-    const c = code.trim().toUpperCase();
-    // A caregiver connection code (like ABCDE-FGHJK) is a different thing; say so instead of just failing.
-    if (!/^MP-[A-Z0-9]{6}$/.test(c)) return setErr('A patient code looks like MP-ABC123. What you typed looks like something else, such as a caregiver connection code. The patient code is on the patient’s page in the team console.');
-    setBusy(true);
-    try { onAuthed(await api.post('/api/auth/patient-login', { code: c, pin })); }
-    catch (er) { setErr(er.message.startsWith('That email') ? 'That patient code and PIN do not match. The PIN is the one the Memora team set for this patient.' : er.message); } finally { setBusy(false); }
-  };
-  return (
-    <div className="min-h-screen flex items-center justify-center p-6">
-      <Card className="w-full max-w-md p-8">
-        <Brand label="MY MEMORA" />
-        <h2 className="font-display text-2xl font-bold mb-1">Welcome</h2>
-        <p className="text-muted mb-5">Sign in with your patient code and the PIN the Memora team gave you.</p>
-        <form onSubmit={submit} className="space-y-4">
-          <Field label="Patient code"><input className="input uppercase" value={code} onChange={(e) => setCode(e.target.value)} placeholder="MP-ABC123" autoCapitalize="characters" autoComplete="username" required /></Field>
-          <Field label="PIN"><input className="input" type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} autoComplete="current-password" required /></Field>
-          {err && <Notice tone="terra">{err}</Notice>}
-          <Btn className="w-full" disabled={busy}>{busy ? 'One moment…' : 'Sign in'}</Btn>
-        </form>
-        <p className="text-xs text-muted mt-5">Memora team or caregiver? <Link to="/admin" className="text-terra font-semibold hover:underline">Team sign-in</Link> · <Link to="/caregiver" className="text-terra font-semibold hover:underline">Caregiver sign-in</Link></p>
-      </Card>
-    </div>
-  );
-}
 
-const TABS = [['vault', 'Vault'], ['family', 'Family web'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
+const TABS = [['talk', 'Talk'], ['vault', 'Vault'], ['family', 'Family web'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
 
 function Portal({ pid, isTeam, onSignOut }) {
-  const [tab, setTab] = useState('vault');
+  const [tab, setTab] = useState(isTeam ? 'vault' : 'talk');
   const info = useAsync(() => api.get(`/api/patients/${pid}/profile`), [pid]);
   const name = info.data?.profile?.preferred_name || info.data?.patient?.name || '';
   const views = {
+    talk: <VoiceDiary pid={pid} greet={false} />,
     vault: <Vault pid={pid} />,
     family: <FamilyWeb pid={pid} canAdd={isTeam} />,
     portfolio: <Portfolio pid={pid} admin={false} />,
@@ -88,7 +60,7 @@ export default function PatientApp({ path }) {
   const { me } = s;
   if (s.status === 'loading') return <div className="p-10 text-muted">Loading…</div>;
   if (s.status === 'error') return <div className="p-10"><Card className="p-6 max-w-lg"><b>Could not reach the server.</b><p className="text-muted mt-1">{s.error}</p><Btn className="mt-4" onClick={() => window.location.reload()}>Try again</Btn></Card></div>;
-  if (s.status === 'anon') return <SignIn onAuthed={s.setMe} />;
+  if (s.status === 'anon') return <PatientSignIn onAuthed={s.setMe} footer={<>Memora team or caregiver? <Link to="/admin" className="text-terra font-semibold hover:underline">Team sign-in</Link> · <Link to="/caregiver" className="text-terra font-semibold hover:underline">Caregiver sign-in</Link></>} />;
   if (me.user.role === 'caregiver') return <WrongArea youAre="a caregiver" goTo="/caregiver" goLabel="Go to your dashboard" onSignOut={s.signOut} />;
   if (me.user.role === 'admin') {
     const m = path.match(/^\/patient\/(\d+)$/);

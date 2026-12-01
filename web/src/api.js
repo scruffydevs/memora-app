@@ -28,6 +28,9 @@ const MESSAGES = {
   photo_consent_required: 'Photo consent is off. Turn it on in Privacy first.',
   contact_consent_required: 'Note this person’s consent first, then add a photo.',
   use_website: 'Memora team accounts sign in on the website, not in the app.',
+  voice_not_available: 'The voice service is not set up yet. Please ask the Memora team.',
+  voice_consent_required: 'Voice has not been switched on for this person yet.',
+  could_not_hear: 'I could not hear that. Please try again.',
   photo_encryption_not_configured: 'Photo storage is not set up on the server yet.',
 };
 

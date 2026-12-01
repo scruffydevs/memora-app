@@ -185,3 +185,18 @@ test('a new PIN signs the patient out everywhere, and switching it off closes th
   const cg = (await admin('GET', '/api/admin/caregivers')).json;
   assert.ok(!cg.some((c) => /patients\.invalid/.test(c.email)));
 });
+
+test('a patient can use the voice diary on their own record only, and nothing else is opened to them by it', async () => {
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  _setVoiceForTests({ transcribe: async () => 'hello', speak: async () => Buffer.from('mp3') });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  await admin('PUT', `/api/patients/${P.id}/intake`, { answers: { 'consent.voice': true } });
+  const fresh = (await admin('POST', `/api/admin/patients/${P.id}/pin`, {})).json.pin;
+  resetRateLimits();
+  const sign = await pat('POST', '/api/auth/patient-login', { code: P.patient_code, pin: fresh });
+  assert.equal(sign.status, 200);
+  assert.equal((await pat('POST', `/api/patients/${P.id}/voice/turn`, { text: 'The tea was lovely today.' })).status, 200);
+  assert.equal((await pat('POST', `/api/patients/${P2.id}/voice/turn`, { text: 'hi' })).status, 403, 'not another patient');
+  assert.equal((await pat('POST', `/api/patients/${P.id}/contacts`, { name: 'X' })).status, 403, 'still read only elsewhere');
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});

@@ -19,6 +19,7 @@ import showcase from './routes/showcase.js';
 import onboarding from './routes/onboarding.js';
 import graph from './routes/graph.js';
 import family from './routes/family.js';
+import voice from './routes/voice.js';
 import patientActivity from './routes/activity.js';
 
 // Every patient-scoped request is checked here, before any route runs:
@@ -102,6 +103,7 @@ export function createApp() {
   api.use(onboarding);
   api.use(graph);
   api.use(family);
+  api.use(voice);
   api.use(patientActivity);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use('/api', api);
