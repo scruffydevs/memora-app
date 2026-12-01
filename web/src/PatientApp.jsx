@@ -6,6 +6,7 @@ import VoiceDiary from './views/VoiceDiary.jsx';
 import { Btn, Card, Chip, useAsync } from './ui.jsx';
 import { api } from './api.js';
 import { Link } from './router.jsx';
+import { APP_MODE } from './api.js';
 import Vault from './views/Vault.jsx';
 import Portfolio from './views/Portfolio.jsx';
 import DataOverview from './views/DataOverview.jsx';
@@ -60,7 +61,7 @@ export default function PatientApp({ path }) {
   const { me } = s;
   if (s.status === 'loading') return <div className="p-10 text-muted">Loading…</div>;
   if (s.status === 'error') return <div className="p-10"><Card className="p-6 max-w-lg"><b>Could not reach the server.</b><p className="text-muted mt-1">{s.error}</p><Btn className="mt-4" onClick={() => window.location.reload()}>Try again</Btn></Card></div>;
-  if (s.status === 'anon') return <PatientSignIn onAuthed={s.setMe} footer={<>Memora team or caregiver? <Link to="/admin" className="text-terra font-semibold hover:underline">Team sign-in</Link> · <Link to="/caregiver" className="text-terra font-semibold hover:underline">Caregiver sign-in</Link></>} />;
+  if (s.status === 'anon') return <PatientSignIn onAuthed={s.setMe} footer={APP_MODE ? null : <>Memora team or caregiver? <Link to="/admin" className="text-terra font-semibold hover:underline">Team sign-in</Link> · <Link to="/caregiver" className="text-terra font-semibold hover:underline">Caregiver sign-in</Link></>} />;
   if (me.user.role === 'caregiver') return <WrongArea youAre="a caregiver" goTo="/caregiver" goLabel="Go to your dashboard" onSignOut={s.signOut} />;
   if (me.user.role === 'admin') {
     const m = path.match(/^\/patient\/(\d+)$/);

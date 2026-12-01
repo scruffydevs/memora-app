@@ -1,11 +1,10 @@
 # Memora Android app
 
-A real Android app (an APK) for **caregivers** and for the **patient** (the one-button Voice Diary). The Memora team console and the backend showcase live on the website only (`/admin`, `/admin/showcase`); they are not in this app, and team accounts cannot sign in here.
+A real Android app (an APK) that is **only the patient's section**: the patient signs in with their patient code and PIN, then talks to Memora with the one-button Voice Diary and sees their own vault, family web and data. Caregivers and the Memora team use the website (`/caregiver`, `/admin`); they are not in this app.
 
-The APK is a **thin shell** that opens the live Memora app from the server (`/app`). It adds what a website cannot do: it reads a watch's daily numbers (sleep, steps, heart rate, resting heart rate, heart rate variability, blood oxygen, active calories) from **Health Connect** on the phone, and records the patient's voice for the Voice Diary.
+The APK is a **thin shell** that opens the live Memora app from the server (`/app`). It adds what a website cannot do: it records the patient's voice for the Voice Diary, and it can read a watch's daily numbers (sleep, steps, heart rate and more) from **Health Connect** on the phone.
 
-How the data gets here: the watch syncs to its own app (for the Amazfit Bip 5, the Zepp app), the watch app writes to
-Health Connect, and this app reads Health Connect when you tap **Sync now** on the **Watch** tab.
+Watch data: the watch syncs to its own app (for the Amazfit Bip 5, the Zepp app), the watch app writes to Health Connect, and the **Watch** tab reads it. The patient's section is read-only on the server, so saving watch data from the patient's app is not allowed yet; that needs a decision on who may sync.
 
 ## Updates: no new APK needed
 
