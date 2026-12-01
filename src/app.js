@@ -118,6 +118,13 @@ export function createApp() {
     const page = (res) => res.set('Cache-Control', 'no-cache, must-revalidate');
     app.use('/app', express.static(appDist, { index: 'index.html', setHeaders: (res, file) => (file.endsWith('.html') ? page(res) : res.set('Cache-Control', 'public, max-age=31536000, immutable')) }));
     app.get(/^\/app(\/.*)?$/, (_req, res) => { page(res); res.sendFile(path.join(appDist, 'index.html')); });
+    // The Android app's WebView names itself in X-Requested-With (the app id). Any page it asks for is the app, whatever address it was
+    // given, so a phone can never land on the website's front page by mistake.
+    app.use((req, res, next) => {
+      const fromApp = req.get('x-requested-with') === 'app.memora.mobile';
+      if (fromApp && req.method === 'GET' && !/^\/(api|health|app)(\/|$)/.test(req.path) && !/\.[a-z0-9]+$/i.test(req.path) && (req.get('accept') || '').includes('text/html')) { page(res); return res.sendFile(path.join(appDist, 'index.html')); }
+      return next();
+    });
   }
 
   // If the web app has been built (web/dist), serve it from the same URL. One deploy, one app slot.

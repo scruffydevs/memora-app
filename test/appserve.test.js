@@ -36,3 +36,14 @@ test('the app build is served under /app: page never cached, files cached for go
   assert.equal((await fetch(`${base}/api/nothing-here`)).status, 401, 'the API is not swallowed by the app route');
   assert.equal((await fetch(`${base}/health`)).status, 200);
 });
+
+test('a page asked for by the Android app is always the app, whatever address it was given; a browser is not affected', async () => {
+  const fromApp = { 'X-Requested-With': 'app.memora.mobile', Accept: 'text/html' };
+  for (const p of ['/', '/caregiver', '/admin']) {
+    const r = await fetch(base + p, { headers: fromApp });
+    assert.equal(r.status, 200, p); assert.match(await r.text(), /Memora app/, `${p} is the app for the app`);
+  }
+  const browser = await fetch(base + '/', { headers: { Accept: 'text/html' } });
+  assert.doesNotMatch(await browser.text(), /Memora app/, 'a browser still gets the website');
+  assert.equal((await fetch(base + '/api/nothing-here', { headers: fromApp })).status, 401, 'the API is not affected');
+});
