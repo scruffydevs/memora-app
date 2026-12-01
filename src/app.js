@@ -26,6 +26,7 @@ import knowledge from './routes/knowledge.js';
 import acquaintances from './routes/acquaintances.js';
 import zones from './routes/zones.js';
 import reminders from './routes/reminders.js';
+import captured from './routes/captured.js';
 import patientActivity from './routes/activity.js';
 
 // Every patient-scoped request is checked here, before any route runs:
@@ -145,6 +146,7 @@ export function createApp() {
   api.use(acquaintances);
   api.use(zones);
   api.use(reminders);
+  api.use(captured);
   api.use(patientActivity);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use('/api', api);

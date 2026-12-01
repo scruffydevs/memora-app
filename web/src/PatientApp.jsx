@@ -15,11 +15,13 @@ import PatientShowcase from './views/PatientShowcase.jsx';
 import FamilyWeb from './views/FamilyWeb.jsx';
 import PeopleWeb from './views/PeopleWeb.jsx';
 import Remind from './views/Remind.jsx';
+import Captured from './views/Captured.jsx';
 
 // /patient: the patient's own section. They sign in with their patient code and a PIN the team set, and see everything
 // Memora holds about them: the vault, their portfolio, their data, and how Memora remembers. They can review what is waiting
 // for them; nothing else can be changed from here. The team can open it for any patient (/patient/<id>) to see what they see.
 
+const TEAM_TAB = ['captured', 'Captured'];
 const TABS = [['talk', 'Talk'], ['remind', 'Remind'], ['vault', 'Vault'], ['family', 'Family web'], ['people', 'People web'], ['portfolio', 'Portfolio'], ['data', 'My data'], ['watch', 'Watch'], ['showcase', 'How Memora works']];
 
 function Portal({ pid, isTeam, onSignOut }) {
@@ -28,6 +30,7 @@ function Portal({ pid, isTeam, onSignOut }) {
   const name = info.data?.profile?.preferred_name || info.data?.patient?.name || '';
   const views = {
     remind: <Remind pid={pid} canEdit={isTeam} />,
+    captured: <Captured pid={pid} />,
     talk: <VoiceDiary pid={pid} greet={false} demo={isTeam} />,
     vault: <Vault pid={pid} />,
     family: <FamilyWeb pid={pid} canAdd={isTeam} />,
@@ -49,7 +52,7 @@ function Portal({ pid, isTeam, onSignOut }) {
         <Btn kind="ghost" onClick={onSignOut}>Sign out</Btn>
       </header>
       <nav className="tabs-scroll flex gap-1 overflow-x-auto border-b border-line mb-6" aria-label="My Memora">
-        {TABS.map(([k, l]) => (
+        {(isTeam ? [...TABS.slice(0, 2), TEAM_TAB, ...TABS.slice(2)] : TABS).map(([k, l]) => (
           <button key={k} onClick={(e) => { setTab(k); e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }}
             className={`px-4 py-2.5 font-semibold whitespace-nowrap border-b-[3px] -mb-px transition ${tab === k ? 'border-terra text-terra' : 'border-transparent text-muted hover:text-ink'}`}>{l}</button>
         ))}

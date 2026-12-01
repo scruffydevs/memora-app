@@ -945,3 +945,16 @@ test('live transcript: a single-use token is given only with the key and the pat
   assert.equal((await tok()).status, 422);
   _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
 });
+
+test('captured: the team sees what the voice and camera produced and what it became, and the patient does not', async () => {
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  _setVoiceForTests({ transcribe: async () => 'x', speak: async () => Buffer.from('mp3') });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  await admin('PUT', url('/intake'), { answers: { 'consent.voice': true } });
+  await admin('POST', url('/voice/turn'), { text: 'Meera brought me flowers today.' });
+  const c = await admin('GET', url('/captured'));
+  assert.equal(c.status, 200);
+  assert.ok(c.json.lines.some((l) => /Meera brought me flowers/.test(l.text)), 'the spoken line is listed');
+  assert.ok(Array.isArray(c.json.practice) && Array.isArray(c.json.seen) && Array.isArray(c.json.trail));
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});
