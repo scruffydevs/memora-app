@@ -777,3 +777,34 @@ test('the people web: a name noticed becomes one individual, later mentions buil
   assert.ok(!(await admin('GET', url('/acquaintances'))).json.people.some((p) => p.name === 'Meghana'), 'dismissed stays dismissed');
   assert.equal((await bob('GET', url('/acquaintances'))).status, 403);
 });
+
+test('safe zones: a caregiver sets one, leaving starts a grace period, the alert is raised only if they do not return, and coming back resolves it', async () => {
+  await q('UPDATE patient_profiles SET consent_wearables=TRUE WHERE patient_id=$1', [P.id]);
+  const zone = (await alice('POST', url('/places'), { label: 'Safe Home', lat: 12.9716, lon: 77.5946, radius_m: 150, safe_zone: true, grace_minutes: 5 }));
+  assert.equal(zone.status, 201); assert.deepEqual([zone.json.safe_zone, zone.json.grace_minutes], [true, 5]);
+  assert.equal((await alice('POST', url('/places'), { label: 'Tiny', lat: 12.9, lon: 77.5, radius_m: 40, safe_zone: true })).json.error, 'radius_too_small_for_alerts', 'a small circle means false alerts');
+  assert.equal((await bob('PUT', `/api/places/${zone.json.id}`, { label: 'x', lat: 1, lon: 1 })).status, 403, 'a caregiver who is not connected cannot change it');
+  const moved = (await alice('PUT', `/api/places/${zone.json.id}`, { ...zone.json, radius_m: 200 })).json; assert.equal(moved.radius_m, 200);
+
+  const at = (lat, lon) => alice('POST', url('/live/samples'), { device: { kind: 'simulator', label: 'Test phone' }, samples: [{ kind: 'lat', value: lat, ts: new Date().toISOString() }, { kind: 'lon', value: lon, ts: new Date().toISOString() }] });
+  const alerts = async () => (await alice('GET', url('/zone-alerts'))).json;
+  await at(12.9716, 77.5946);                                     // first reading, inside: no event
+  assert.deepEqual(await alerts(), []);
+  const left = (await at(12.9816, 77.5946)).json;                  // about 1.1 km away
+  assert.equal(left.geofences[0].transition, 'left');
+  assert.deepEqual(await alerts(), [], 'inside the grace period nothing is raised');
+  await q("UPDATE zone_alerts SET left_at = now() - interval '6 minutes' WHERE patient_id=$1 AND status='pending'", [P.id]);
+  const raised = await alerts(); assert.equal(raised.length, 1); assert.equal(raised[0].status, 'raised'); assert.equal(raised[0].label, 'Safe Home');
+  assert.ok((await q("SELECT 1 FROM care_logs WHERE patient_id=$1 AND logged_by='Safe zone' AND text LIKE 'Left Safe Home%'", [P.id])).rows.length === 1, 'the care log notes it');
+  assert.equal((await alice('POST', url(`/zone-alerts/${raised[0].id}/ack`))).status, 200);
+  assert.equal((await alerts())[0].status, 'acknowledged');
+  assert.equal((await bob('GET', url('/zone-alerts'))).status, 403);
+
+  await at(12.9716, 77.5946);                                     // back home
+  assert.equal((await alerts())[0].status, 'resolved'); assert.equal((await alerts())[0].resolved_by, 'returned');
+
+  // a quick walk out and back inside the grace period raises nothing
+  await at(12.9816, 77.5946); await at(12.9716, 77.5946);
+  assert.equal((await alerts()).filter((a) => a.status === 'raised').length, 0);
+  assert.equal((await alice('GET', '/api/config/maps')).json.min_alert_radius_m, 100);
+});

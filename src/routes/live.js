@@ -4,6 +4,7 @@ import { wrap, str } from '../util.js';
 import { rateLimit, requireAdmin } from '../auth.js';
 import { subscribe, publish } from '../live.js';
 import { recordBurst } from '../activity.js';
+import { onTransition, MIN_ALERT_RADIUS_M } from '../zones.js';
 
 const r = Router(); // mounted under /api; patient access is checked by guardPatient on /patients/:id
 
@@ -24,7 +25,7 @@ function metres(a, b) { // haversine
 // The phone sends its foreground location. A transition is recorded only after the first
 // reading for a device, so opening the app at Home does not create a false "entered" event.
 async function geofenceTransitions(patientId, deviceId, here) {
-  const places = (await q('SELECT id, label, lat, lon, radius_m FROM places WHERE patient_id=$1 AND lat IS NOT NULL AND lon IS NOT NULL', [patientId])).rows;
+  const places = (await q('SELECT id, label, lat, lon, radius_m, safe_zone FROM places WHERE patient_id=$1 AND lat IS NOT NULL AND lon IS NOT NULL', [patientId])).rows;
   const out = [];
   for (const p of places) {
     const inside = metres(here, { lat: Number(p.lat), lon: Number(p.lon) }) <= Number(p.radius_m);
@@ -33,6 +34,7 @@ async function geofenceTransitions(patientId, deviceId, here) {
       const transition = inside ? 'entered' : 'left';
       const row = (await q('INSERT INTO geofence_events (patient_id, place_id, device_id, transition) VALUES ($1,$2,$3,$4) RETURNING id, ts', [patientId, p.id, deviceId, transition])).rows[0];
       out.push({ id: row.id, label: p.label, transition, ts: row.ts });
+      await onTransition(patientId, p, transition, row.ts); // leaving a safe zone starts its grace period; coming back ends it
     }
     await q(`INSERT INTO geofence_states (patient_id, place_id, device_id, inside, updated_at) VALUES ($1,$2,$3,$4,now())
       ON CONFLICT (patient_id, place_id, device_id) DO UPDATE SET inside=EXCLUDED.inside, updated_at=now()`, [patientId, p.id, deviceId, inside]);
@@ -40,22 +42,43 @@ async function geofenceTransitions(patientId, deviceId, here) {
   return out;
 }
 
-// Places with coordinates (home, park, pharmacy). The team sets them; caregivers read them. Coordinates are Tier 0.
+// Places with coordinates (home, park, pharmacy). The team and a connected caregiver set them on a map; a place can be marked a safe zone,
+// which raises an alert when the patient leaves and does not return within the grace period. Coordinates are Tier 0.
+const PLACE_COLS = 'id, label, lat, lon, radius_m, private, safe_zone, grace_minutes';
 r.get('/patients/:id/places', wrap(async (req, res) =>
-  res.json((await q('SELECT id, label, lat, lon, radius_m, private FROM places WHERE patient_id=$1 ORDER BY label', [req.params.id])).rows)));
+  res.json((await q(`SELECT ${PLACE_COLS} FROM places WHERE patient_id=$1 ORDER BY label`, [req.params.id])).rows)));
 
-r.post('/patients/:id/places', requireAdmin, wrap(async (req, res) => {
-  const b = req.body || {};
+// One validation for adding and changing a place. Returns the clean values, or { error }.
+function cleanPlace(b) {
   const label = str(b.label, 80);
   const lat = Number(b.lat); const lon = Number(b.lon); const radius = Math.round(Number(b.radius_m) || 100);
-  if (!label) return res.status(400).json({ error: 'label_required' });
-  if (!(lat >= -90 && lat <= 90) || !(lon >= -180 && lon <= 180)) return res.status(400).json({ error: 'bad_coordinates' });
-  if (radius < 10 || radius > 5000) return res.status(400).json({ error: 'bad_radius' });
-  res.status(201).json((await q('INSERT INTO places (patient_id, label, lat, lon, radius_m, private) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, label, lat, lon, radius_m, private',
-    [req.params.id, label, lat, lon, radius, Boolean(b.private)])).rows[0]);
+  const safe = Boolean(b.safe_zone); const grace = Math.round(Number(b.grace_minutes) || 5);
+  if (!label) return { error: 'label_required' };
+  if (!(lat >= -90 && lat <= 90) || !(lon >= -180 && lon <= 180)) return { error: 'bad_coordinates' };
+  if (radius < 10 || radius > 5000) return { error: 'bad_radius' };
+  if (safe && radius < MIN_ALERT_RADIUS_M) return { error: 'radius_too_small_for_alerts' }; // a small circle plus GPS drift means false alerts
+  if (grace < 1 || grace > 120) return { error: 'bad_grace' };
+  return { label, lat, lon, radius, safe, grace, priv: Boolean(b.private) };
+}
+
+r.post('/patients/:id/places', wrap(async (req, res) => {
+  const p = cleanPlace(req.body || {});
+  if (p.error) return res.status(400).json({ error: p.error });
+  res.status(201).json((await q(`INSERT INTO places (patient_id, label, lat, lon, radius_m, private, safe_zone, grace_minutes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING ${PLACE_COLS}`,
+    [req.params.id, p.label, p.lat, p.lon, p.radius, p.priv, p.safe, p.grace])).rows[0]);
 }));
 
-r.delete('/places/:id', requireAdmin, wrap(async (req, res) => { await q('DELETE FROM places WHERE id=$1', [req.params.id]); res.status(204).end(); }));
+r.put('/places/:id', wrap(async (req, res) => {
+  const p = cleanPlace(req.body || {});
+  if (p.error) return res.status(400).json({ error: p.error });
+  const row = (await q(`UPDATE places SET label=$2, lat=$3, lon=$4, radius_m=$5, private=$6, safe_zone=$7, grace_minutes=$8 WHERE id=$1 RETURNING ${PLACE_COLS}`,
+    [req.params.id, p.label, p.lat, p.lon, p.radius, p.priv, p.safe, p.grace])).rows[0];
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  if (!row.safe_zone) await q("UPDATE zone_alerts SET status='resolved', resolved_at=now(), resolved_by='zone changed' WHERE place_id=$1 AND status IN ('pending','raised','acknowledged')", [row.id]);
+  res.json(row);
+}));
+
+r.delete('/places/:id', wrap(async (req, res) => { await q('DELETE FROM places WHERE id=$1', [req.params.id]); res.status(204).end(); }));
 
 // Samples in. Refused unless the patient (or their representative) has switched wearable data on.
 r.post('/patients/:id/live/samples', rateLimit((req) => `live|${req.user?.id}|${req.params.id}`, { max: 240, windowMs: 60 * 1000 }), wrap(async (req, res) => {

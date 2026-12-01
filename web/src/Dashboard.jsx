@@ -12,14 +12,15 @@ import Logs from './views/Logs.jsx';
 import Privacy from './views/Privacy.jsx';
 import Review from './views/Review.jsx';
 import PeopleWeb from './views/PeopleWeb.jsx';
+import SafeZones, { AlertBar } from './views/SafeZones.jsx';
 
 // Caregivers read the patient file and log what they notice. The Memora team does the profiling (/admin).
 const TABS = [
-  ['overview', 'Overview'], ['review', 'Review'], ['peopleweb', 'People web'], ['portfolio', 'Portfolio'], ['watch', 'Watch'], ['live', 'Live'], ['arena', 'Log arena'], ['behaviour', 'Behaviour'], ['logs', 'Logs'],
+  ['overview', 'Overview'], ['review', 'Review'], ['peopleweb', 'People web'], ['zones', 'Safe zones'], ['portfolio', 'Portfolio'], ['watch', 'Watch'], ['live', 'Live'], ['arena', 'Log arena'], ['behaviour', 'Behaviour'], ['logs', 'Logs'],
   ['file', 'Patient file'], ['privacy', 'Privacy and access'],
 ];
 const PeopleWebTab = ({ pid }) => <PeopleWeb pid={pid} />;
-const VIEWS = { overview: Overview, review: Review, peopleweb: PeopleWebTab, portfolio: Portfolio, watch: Watch, live: Live, arena: Arena, behaviour: Behaviour, logs: Logs, file: PatientFile, privacy: Privacy };
+const VIEWS = { overview: Overview, review: Review, peopleweb: PeopleWebTab, zones: SafeZones, portfolio: Portfolio, watch: Watch, live: Live, arena: Arena, behaviour: Behaviour, logs: Logs, file: PatientFile, privacy: Privacy };
 
 export default function Dashboard({ me, onSignOut, onConnectAnother, onMeChange }) {
   const [patients, setPatients] = useState(null);
@@ -58,6 +59,7 @@ export default function Dashboard({ me, onSignOut, onConnectAnother, onMeChange 
         ))}
       </nav>
 
+      {pid && tab !== 'zones' && <AlertBar pid={pid} />}
       {pid ? <V key={`${tab}-${pid}`} pid={pid} go={setTab} me={me} onMeChange={onMeChange} /> : (
         <Card className="p-8 text-center"><p className="font-display text-2xl">No patient connected</p><p className="text-muted mt-1">Use a connection code from the Memora team to open someone&rsquo;s dashboard.</p></Card>
       )}

@@ -23,6 +23,7 @@ import voice from './routes/voice.js';
 import vision from './routes/vision.js';
 import knowledge from './routes/knowledge.js';
 import acquaintances from './routes/acquaintances.js';
+import zones from './routes/zones.js';
 import patientActivity from './routes/activity.js';
 
 // Every patient-scoped request is checked here, before any route runs:
@@ -49,6 +50,20 @@ const guardResource = (table) => async (req, res, next) => {
   } catch (e) { next(e); }
 };
 
+// The safe-zone setup screen loads Google Maps in the browser, so those addresses are allowed, but only when a map key is configured.
+const MAPS = Boolean(process.env.GOOGLE_MAPS_API_KEY);
+const CSP = [
+  "default-src 'self'",
+  `img-src 'self' blob: data:${MAPS ? ' https://maps.gstatic.com https://maps.googleapis.com https://*.googleusercontent.com https://*.ggpht.com' : ''}`,
+  "media-src 'self' blob: data:",
+  `worker-src 'self' blob:`,
+  `script-src 'self'${MAPS ? ' https://maps.googleapis.com' : ''}`,
+  `style-src 'self' 'unsafe-inline'${MAPS ? ' https://fonts.googleapis.com' : ''}`,
+  `font-src 'self'${MAPS ? ' https://fonts.gstatic.com' : ''}`,
+  `connect-src 'self'${MAPS ? ' https://maps.googleapis.com https://places.googleapis.com' : ''}`,
+  "frame-ancestors 'none'",
+].join('; ');
+
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -59,7 +74,7 @@ export function createApp() {
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+      'Content-Security-Policy': CSP,
     });
     next();
   });
@@ -110,6 +125,7 @@ export function createApp() {
   api.use(vision);
   api.use(knowledge);
   api.use(acquaintances);
+  api.use(zones);
   api.use(patientActivity);
   api.use((_req, res) => res.status(404).json({ error: 'not_found' }));
   app.use('/api', api);

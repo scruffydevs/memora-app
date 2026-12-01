@@ -11,13 +11,13 @@ import Arena from './views/Arena.jsx';
 import Logs from './views/Logs.jsx';
 import Live from './views/Live.jsx';
 import Watch from './views/Watch.jsx';
-import Places from './views/Places.jsx';
+import SafeZones from './views/SafeZones.jsx';
 import Memory from './views/Memory.jsx';
 import Setup from './views/Setup.jsx';
 import Portfolio from './views/Portfolio.jsx';
 
 const TABS = [
-  ['setup', 'Onboarding'], ['portfolio', 'Portfolio'], ['file', 'Patient file'], ['people', 'People'], ['medicines', 'Medicines'], ['places', 'Places'], ['consent', 'Consent'],
+  ['setup', 'Onboarding'], ['portfolio', 'Portfolio'], ['file', 'Patient file'], ['people', 'People'], ['medicines', 'Medicines'], ['places', 'Places and safe zones'], ['consent', 'Consent'],
   ['connections', 'Connections'], ['memory', 'Memory'], ['watch', 'Watch'], ['live', 'Live'], ['observations', 'Observations'], ['logs', 'Logs'],
 ];
 
@@ -35,7 +35,7 @@ export default function AdminPatient({ me, pid, onSignOut }) {
     file: <Profile pid={pid} />,
     people: <People pid={pid} />,
     medicines: <Medicines pid={pid} />,
-    places: <Places pid={pid} />,
+    places: <SafeZones pid={pid} />,
     consent: <Privacy pid={pid} me={me} editable />,
     connections: <Connections pid={pid} />,
     memory: <Memory pid={pid} />,

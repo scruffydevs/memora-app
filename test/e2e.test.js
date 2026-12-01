@@ -194,8 +194,8 @@ test('ending a connection removes access; history stays and the next caregiver s
 });
 
 test('live wearable data needs consent, streams to dashboards, stays scoped and is deleted on withdrawal', async () => {
-  // places: the team sets them, caregivers read them
-  assert.equal((await bob('POST', `/api/patients/${P1.id}/places`, { label: 'Hack', lat: 1, lon: 1 })).status, 403);
+  // places: the team and a connected caregiver set them (on a map); a safe zone needs a circle big enough to ignore GPS drift
+  assert.equal((await bob('POST', `/api/patients/${P1.id}/places`, { label: 'Hack', lat: 1, lon: 1, safe_zone: true, radius_m: 40 })).json.error, 'radius_too_small_for_alerts');
   assert.equal((await admin('POST', `/api/patients/${P1.id}/places`, { label: 'Bad', lat: 99, lon: 1 })).status, 400);
   const home = await admin('POST', `/api/patients/${P1.id}/places`, { label: 'Home', lat: 12.9716, lon: 77.5946, radius_m: 60 });
   assert.equal(home.status, 201);
