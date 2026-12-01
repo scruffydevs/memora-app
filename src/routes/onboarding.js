@@ -158,17 +158,20 @@ r.post('/patients/:id/intake/extract', requireAdmin, rateLimit((req) => `extract
   if (!openRouterEnabled()) return res.status(503).json({ error: 'ai_not_available' });
   if (req.body?.confirm !== true) return res.status(400).json({ error: 'confirm_required' });
   const images = Array.isArray(req.body?.images) ? req.body.images : [];
-  if (!images.length || images.length > 3 || !images.every((s) => typeof s === 'string' && IMG.test(s))) return res.status(400).json({ error: 'images_required' });
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  if (images.length > 3 || !images.every((s) => typeof s === 'string' && IMG.test(s))) return res.status(400).json({ error: 'images_required' });
+  if (!images.length && !text) return res.status(400).json({ error: 'document_required' });
+  if (text.length > 12000) return res.status(413).json({ error: 'too_large' });
   const bytes = images.reduce((n, s) => n + s.length, 0);
   if (bytes > 2.6e6) return res.status(413).json({ error: 'too_large' });
 
   let extraction;
-  try { extraction = cleanExtraction(await askModel(buildExtractMessages(images), { maxTokens: 2500 })); }
+  try { extraction = cleanExtraction(await askModel(buildExtractMessages(images, text), { maxTokens: 2500 })); }
   catch (e) { return res.status(422).json({ error: String(e.message).startsWith('LLM') ? 'reader_failed' : 'nothing_read' }); }
 
   await q('INSERT INTO receipts (patient_id, question, masked_count, provider, outbound, dry_run) VALUES ($1,$2,$3,$4,$5,$6)',
-    [id, 'Document read (picture not stored)', 0, `openrouter ${openRouterModel()} (sample documents only)`, `${images.length} picture(s), about ${Math.round(bytes / 1024)} KB, sent as images. A picture cannot be masked, so only sample or agreed documents are read. Nothing from it is saved until the team confirms it.`, false]);
-  await audit(req.user.id, 'document_read', id, `${images.length} picture(s)`);
+    [id, images.length ? 'Document read (picture not stored)' : 'Typed prescription read', 0, `openrouter ${openRouterModel()} (sample documents only)`, images.length ? `${images.length} picture(s), about ${Math.round(bytes / 1024)} KB, sent as images. A picture cannot be masked, so only sample or agreed documents are read. Nothing from it is saved until the team confirms it.` : `Typed note, ${text.length} characters. Nothing from it is saved until the team confirms it.`, false]);
+  await audit(req.user.id, 'document_read', id, images.length ? `${images.length} picture(s)` : 'typed note');
   record('profile', id, `A document was read: ${extraction.medicines.length} medicine${extraction.medicines.length === 1 ? '' : 's'} and other details found, waiting for the team to confirm`);
   res.json({ extraction, model: openRouterModel() });
 }));

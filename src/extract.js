@@ -26,11 +26,15 @@ const SYSTEM = [
   'Use empty arrays and null where the document has nothing. "notes" is for one short line about legibility only.',
 ].join(' ');
 
-export function buildExtractMessages(images) {
+export function buildExtractMessages(images = [], text = '') {
+  const typed = clip(text, 12000);
+  const subject = images.length
+    ? `Read ${images.length === 1 ? 'this document' : `these ${images.length} pages`}`
+    : 'Read this typed prescription or clinical note';
   return [
     { role: 'system', content: SYSTEM },
     { role: 'user', content: [
-      { type: 'text', text: `Read ${images.length === 1 ? 'this document' : `these ${images.length} pages`} and reply with the JSON object.` },
+      { type: 'text', text: `${subject} and reply with the JSON object.${typed ? `\n\nTyped text:\n${typed}` : ''}` },
       ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
     ] },
   ];

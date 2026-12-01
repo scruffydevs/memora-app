@@ -512,6 +512,12 @@ test('reading a document: the team only, needs the AI and a confirmation, checks
     assert.equal(ok.json.extraction.medicines[0].name, 'Donepezil');
     assert.equal(seen[1].content[1].image_url.url, png, 'the picture goes to the reader');
 
+    // A caregiver can also paste a prescription when they do not have a usable photo.
+    resetRateLimits();
+    const typed = await extract({ text: 'Donepezil 5 mg, one tablet at night after food', confirm: true });
+    assert.equal(typed.status, 200);
+    assert.match(seen[1].content[0].text, /Typed text:.*Donepezil 5 mg/s, 'the pasted prescription goes to the same reader');
+
     // nothing is saved from the reading, and there is a receipt that says the picture was not kept
     assert.equal((await admin('GET', url('/medicines', P2.id))).json.length, 0, 'reading does not add medicines');
     const rec = (await admin('GET', `/api/receipts?patientId=${P2.id}`)).json.find((x) => /Document read/.test(x.question));
