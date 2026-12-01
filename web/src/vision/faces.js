@@ -1,16 +1,27 @@
 // On-device face marking. A small face detector (MediaPipe BlazeFace) runs in the page, so the camera picture never leaves the phone just to
 // draw a box. Each face is followed from frame to frame and given a number, so one person standing there is one face, not twenty.
 // Only when a new face has stayed in view for a moment is a small crop of it handed on (for recognition); the rest is thrown away.
+// The detector runs on the processor, not the graphics chip: phone web views can return nothing from the graphics path, and the model is small.
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 
 const BASE = import.meta.env.BASE_URL || '/';
-let detector;
+let detector; let native;
+const status = { state: 'idle', engine: null, error: null, looks: 0, last: 0, ms: 0 };
+export const getStatus = () => ({ ...status });
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`${what} took longer than ${ms / 1000}s`)), ms))]);
 
 export function loadDetector() {
   detector ||= (async () => {
-    const fileset = await FilesetResolver.forVisionTasks(`${BASE}mediapipe/wasm`);
-    const make = (delegate) => FaceDetector.createFromOptions(fileset, { baseOptions: { modelAssetPath: `${BASE}mediapipe/blaze_face_short_range.tflite`, delegate }, runningMode: 'VIDEO', minDetectionConfidence: 0.6 });
-    try { return await make('GPU'); } catch { return make('CPU'); } // the graphics chip when the phone allows it, the processor otherwise
+    status.state = 'loading';
+    try {
+      const fileset = await withTimeout(FilesetResolver.forVisionTasks(`${BASE}mediapipe/wasm`), 20000, 'loading the face marker');
+      const d = await withTimeout(FaceDetector.createFromOptions(fileset, { baseOptions: { modelAssetPath: `${BASE}mediapipe/blaze_face_short_range.tflite`, delegate: 'CPU' }, runningMode: 'VIDEO', minDetectionConfidence: 0.5 }), 30000, 'starting the face marker');
+      status.state = 'ready'; status.engine = 'on-device model'; return d;
+    } catch (e) {
+      // the phone's own face detector, where the browser has one
+      if ('FaceDetector' in window) { try { native = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 4 }); status.state = 'ready'; status.engine = 'phone detector'; return null; } catch { /* fall through */ } }
+      status.state = 'error'; status.error = e.message; throw e;
+    }
   })();
   return detector;
 }
@@ -40,11 +51,18 @@ export function createTracker({ steadyFrames = 6, forgetMs = 1500 } = {}) {
 }
 
 // Detect faces in the current video frame, as boxes in video pixels.
-export async function detectFaces(video, now) {
+let lastStamp = 0;
+export async function detectFaces(video) {
   const d = await loadDetector();
   if (!video.videoWidth || video.readyState < 2) return [];
-  const res = d.detectForVideo(video, now);
-  return (res.detections || []).map((x) => ({ x: x.boundingBox.originX, y: x.boundingBox.originY, w: x.boundingBox.width, h: x.boundingBox.height }));
+  const t0 = performance.now(); let boxes;
+  if (d) {
+    lastStamp = Math.max(lastStamp + 1, Math.round(t0)); // each frame needs a later timestamp than the one before
+    const res = d.detectForVideo(video, lastStamp);
+    boxes = (res.detections || []).map((x) => ({ x: x.boundingBox.originX, y: x.boundingBox.originY, w: x.boundingBox.width, h: x.boundingBox.height }));
+  } else boxes = (await native.detect(video)).map((f) => ({ x: f.boundingBox.x, y: f.boundingBox.y, w: f.boundingBox.width, h: f.boundingBox.height }));
+  status.looks += 1; status.last = boxes.length; status.ms = Math.round(performance.now() - t0);
+  return boxes;
 }
 
 // A small JPEG of one face with some margin, for recognition. Never the whole frame.

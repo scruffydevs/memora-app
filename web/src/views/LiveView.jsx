@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
-import { createTracker, cropFace, detectFaces, loadDetector } from '../vision/faces.js';
+import { createTracker, cropFace, detectFaces, getStatus, loadDetector } from '../vision/faces.js';
 
 // The live camera view: stands in for the smart glasses until they are connected. The phone camera looks; a small detector on the phone
 // marks every face it sees. When a new face has stayed in view for a moment, a small crop of just that face is sent for recognition. If it
@@ -16,6 +16,8 @@ export default function LiveView({ pid, demo = false, onSeen }) {
   const [on, setOn] = useState(false);
   const [err, setErr] = useState('');
   const [faces, setFaces] = useState(0);
+  const [diag, setDiag] = useState(null); // what the face marker is doing, so a phone that sees nothing can say why
+  useEffect(() => { if (!on) return undefined; const t = setInterval(() => setDiag(getStatus()), 1000); return () => clearInterval(t); }, [on]);
   const video = useRef(null); const overlay = useRef(null); const stream = useRef(null); const raf = useRef(0);
   const tracker = useRef(createTracker()); const busy = useRef(false); const labels = useRef(new Map());
   const s = status.data;
@@ -57,7 +59,7 @@ export default function LiveView({ pid, demo = false, onSeen }) {
         if (t.steady && !busy.current && (!t.sent || now - t.sent > RESEND_MS) && (canRecognise || demo)) { if (canRecognise) ask(t); else { tracker.current.mark(t.id, { sent: now }); labels.current.set(t.id, 'Face seen'); } }
       }
       setFaces((n) => (n === tracks.length ? n : tracks.length));
-    }).catch(() => {});
+    }).catch((e) => { setErr((cur) => cur || `The face marker stopped: ${e.message}`); });
   }
 
   async function start() {
@@ -96,6 +98,7 @@ export default function LiveView({ pid, demo = false, onSeen }) {
           <canvas ref={overlay} className="absolute inset-0 h-full w-full pointer-events-none" aria-hidden="true" />
         </div>
       )}
+      {on && diag && <p className="text-xs text-muted tabular-nums">Face marker: {diag.state}{diag.engine ? ` (${diag.engine})` : ''} · {diag.looks} looks · last saw {diag.last} · {diag.ms} ms{diag.error ? ` · ${diag.error}` : ''}</p>}
       {err && <Notice tone="terra">{err}</Notice>}
       <div className="flex flex-wrap gap-2">{on ? <Btn kind="ghost" onClick={stop}>Stop looking</Btn> : <Btn onClick={start}>Look around</Btn>}</div>
       {!canRecognise && <p className="text-sm text-muted">{demo ? 'Faces are marked on the phone. Recognising who they are needs the AI service and photos of people who agreed; until then use the buttons below to pretend.' : 'Faces are marked on this phone. Recognising people is not set up yet.'}</p>}
