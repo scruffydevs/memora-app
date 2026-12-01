@@ -47,6 +47,7 @@ Samples go to `POST /api/patients/:id/live/samples` and come back to every open 
 - **Consent first:** wearable data is off by default. The Memora team switches it on under Consent. Turning it off deletes all live samples and devices.
 - **Tier 0:** live samples are never read by the question-answering code or sent to a model. A test checks this.
 - **Places:** the team adds Home and other places with coordinates under Places (there is a "use my current location" button). The Live tab shows "At Home" or "120 m from Home".
+- **Phone geofencing:** in the Android app, a patient can explicitly start **Place recognition**. While the app stays open, it sends foreground GPS points and Memora records only named-place transitions such as **Entered Home** or **Left the pharmacy**. It does not request background location.
 - **Not real health data in the demo:** use a volunteer's own device with their agreement, never a patient's.
 - Google Fit is not used: its APIs are closed to new apps and end in 2026.
 

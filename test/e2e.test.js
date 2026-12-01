@@ -240,6 +240,14 @@ test('live wearable data needs consent, streams to dashboards, stays scoped and 
   assert.equal(st.summary.location.nearest.inside, true);
   assert.equal(st.devices[0].label, 'test sim');
 
+  // A named place becomes a real foreground geofence: first position establishes the state,
+  // then only an actual boundary crossing creates an event.
+  const outside = await bob('POST', live('/samples'), { ...body, samples: [{ kind: 'lat', value: 12.9816 }, { kind: 'lon', value: 77.5946 }] });
+  assert.deepEqual(outside.json.geofences.map((e) => [e.label, e.transition]), [['Home', 'left']]);
+  const inside = await bob('POST', live('/samples'), body);
+  assert.deepEqual(inside.json.geofences.map((e) => [e.label, e.transition]), [['Home', 'entered']]);
+  assert.deepEqual((await bob('GET', live('/../geofences'))).json.map((e) => [e.label, e.transition]).slice(0, 2), [['Home', 'entered'], ['Home', 'left']]);
+
   // scoped: not connected -> 403, not signed in -> 401, another patient's stream is not reachable
   assert.equal((await alice('GET', live('/state'))).status, 403);
   assert.equal((await alice('POST', live('/samples'), body)).status, 403);

@@ -21,6 +21,25 @@ function metres(a, b) { // haversine
   return 2 * 6371000 * Math.asin(Math.sqrt(h));
 }
 
+// The phone sends its foreground location. A transition is recorded only after the first
+// reading for a device, so opening the app at Home does not create a false "entered" event.
+async function geofenceTransitions(patientId, deviceId, here) {
+  const places = (await q('SELECT id, label, lat, lon, radius_m FROM places WHERE patient_id=$1 AND lat IS NOT NULL AND lon IS NOT NULL', [patientId])).rows;
+  const out = [];
+  for (const p of places) {
+    const inside = metres(here, { lat: Number(p.lat), lon: Number(p.lon) }) <= Number(p.radius_m);
+    const previous = (await q('SELECT inside FROM geofence_states WHERE patient_id=$1 AND place_id=$2 AND device_id=$3', [patientId, p.id, deviceId])).rows[0];
+    if (previous && previous.inside !== inside) {
+      const transition = inside ? 'entered' : 'left';
+      const row = (await q('INSERT INTO geofence_events (patient_id, place_id, device_id, transition) VALUES ($1,$2,$3,$4) RETURNING id, ts', [patientId, p.id, deviceId, transition])).rows[0];
+      out.push({ id: row.id, label: p.label, transition, ts: row.ts });
+    }
+    await q(`INSERT INTO geofence_states (patient_id, place_id, device_id, inside, updated_at) VALUES ($1,$2,$3,$4,now())
+      ON CONFLICT (patient_id, place_id, device_id) DO UPDATE SET inside=EXCLUDED.inside, updated_at=now()`, [patientId, p.id, deviceId, inside]);
+  }
+  return out;
+}
+
 // Places with coordinates (home, park, pharmacy). The team sets them; caregivers read them. Coordinates are Tier 0.
 r.get('/patients/:id/places', wrap(async (req, res) =>
   res.json((await q('SELECT id, label, lat, lon, radius_m, private FROM places WHERE patient_id=$1 ORDER BY label', [req.params.id])).rows)));
@@ -65,8 +84,20 @@ r.post('/patients/:id/live/samples', rateLimit((req) => `live|${req.user?.id}|${
     accepted++;
   }
   await q('UPDATE devices SET last_seen=now() WHERE id=$1', [dev.id]);
+  const lastLat = [...input].reverse().find((s) => s?.kind === 'lat');
+  const lastLon = [...input].reverse().find((s) => s?.kind === 'lon');
+  const geofences = lastLat && lastLon
+    ? await geofenceTransitions(patientId, dev.id, { lat: Number(lastLat.value), lon: Number(lastLon.value) })
+    : [];
   if (accepted) recordBurst(`${patientId}|${kind}|${label}`, 'live', patientId, accepted, label);
-  res.json({ accepted, rejected });
+  res.json({ accepted, rejected, geofences });
+}));
+
+r.get('/patients/:id/geofences', wrap(async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
+  res.json((await q(`SELECT e.id, p.label, e.transition, e.ts
+    FROM geofence_events e JOIN places p ON p.id=e.place_id
+    WHERE e.patient_id=$1 ORDER BY e.ts DESC LIMIT $2`, [req.params.id, limit])).rows);
 }));
 
 // Samples out: a live stream (Server-Sent Events) for dashboards.
@@ -90,6 +121,9 @@ r.get('/patients/:id/live/state', wrap(async (req, res) => {
       ORDER BY s.ts`, [patientId, minutes])).rows;
   const places = (await q('SELECT label, lat, lon, radius_m FROM places WHERE patient_id=$1 AND lat IS NOT NULL AND lon IS NOT NULL', [patientId])).rows;
   const devices = (await q('SELECT kind, label, last_seen FROM devices WHERE patient_id=$1 ORDER BY last_seen DESC NULLS LAST', [patientId])).rows;
+  const geofences = (await q(`SELECT e.id, p.label, e.transition, e.ts
+    FROM geofence_events e JOIN places p ON p.id=e.place_id
+    WHERE e.patient_id=$1 ORDER BY e.ts DESC LIMIT 8`, [patientId])).rows;
 
   const of = (k) => samples.filter((x) => x.kind === k).map((x) => Number(x.value));
   const hr = of('heart_rate'); const mo = of('motion');
@@ -109,7 +143,7 @@ r.get('/patients/:id/live/state', wrap(async (req, res) => {
       motion: mo.length ? { n: mo.length, avg: Math.round((mo.reduce((a, v) => a + v, 0) / mo.length) * 100) / 100 } : null,
       location,
     },
-    devices,
+    devices, geofences,
   });
 }));
 

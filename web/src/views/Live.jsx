@@ -195,6 +195,10 @@ export default function Live({ pid }) {
               </div>
             ) : <p className="text-sm text-muted">No location yet.</p>}
           </div>
+          <div>
+            <p className="label">Place transitions</p>
+            {!state.geofences?.length ? <p className="text-sm text-muted">No enter or leave events yet.</p> : <ul className="space-y-1.5">{state.geofences.slice(0, 4).map((e) => <li key={e.id} className="flex flex-wrap items-center gap-2 text-sm"><Chip tone={e.transition === 'entered' ? 'sage' : 'terra'}>{e.transition === 'entered' ? 'Entered' : 'Left'}</Chip><b>{e.label}</b><span className="ml-auto text-muted">{dateTime(e.ts)}</span></li>)}</ul>}
+          </div>
           {state.summary?.heart_rate && <p className="text-sm text-muted">Last 10 minutes: heart rate averaged <b>{state.summary.heart_rate.avg}</b> (lowest {state.summary.heart_rate.min}, highest {state.summary.heart_rate.max}) from {state.summary.heart_rate.n} readings. This describes what was measured. It does not diagnose.</p>}
         </Card>
       </div>

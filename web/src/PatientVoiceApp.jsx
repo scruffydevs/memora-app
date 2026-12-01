@@ -3,6 +3,7 @@ import { useSession } from './session.js';
 import { WrongArea } from './Auth.jsx';
 import PatientSignIn from './PatientSignIn.jsx';
 import VoiceDiary from './views/VoiceDiary.jsx';
+import Geofence from './views/Geofence.jsx';
 import { Btn, Card } from './ui.jsx';
 
 // The Android app is the patient's voice agent and nothing else: sign in with the patient code and PIN, then one big button to talk to
@@ -20,6 +21,7 @@ export default function PatientVoiceApp() {
         <Btn kind="ghost" onClick={async () => { await s.signOut(); }}>Sign out</Btn>
       </header>
       <VoiceDiary pid={s.me.user.patient_id} />
+      <Geofence pid={s.me.user.patient_id} />
       <p className="text-center text-xs text-muted pt-6">Memora app · {__BUILD__}</p>
     </div>
   );

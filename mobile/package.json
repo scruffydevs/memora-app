@@ -11,6 +11,7 @@
   "dependencies": {
     "@capacitor/android": "^8.6.3",
     "@capacitor/core": "^8.6.3",
+    "@capacitor/geolocation": "^8.0.0",
     "@capgo/capacitor-health": "^8.13.0"
   },
   "devDependencies": {
