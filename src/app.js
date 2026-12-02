@@ -27,6 +27,7 @@ import acquaintances from './routes/acquaintances.js';
 import zones from './routes/zones.js';
 import reminders from './routes/reminders.js';
 import captured from './routes/captured.js';
+import { monitor, snapshot, PAGE, SCRIPT } from './monitor.js';
 import patientActivity from './routes/activity.js';
 
 // Every patient-scoped request is checked here, before any route runs:
@@ -102,6 +103,13 @@ export function createApp() {
   const origins = (process.env.WEB_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
   if (origins.length) app.use(cors({ origin: origins, credentials: true }));
   app.use(express.json({ limit: '3mb' })); // photos arrive as small base64 images
+
+  // The live monitor: every figure comes from real requests (see src/monitor.js). Open to read, since it shows counts and timings only.
+  app.use(monitor());
+  const own = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'";
+  app.get('/monitor', (_req, res) => res.set({ 'Content-Security-Policy': own, 'Cache-Control': 'no-store' }).type('html').send(PAGE));
+  app.get('/monitor/page.js', (_req, res) => res.set({ 'Content-Security-Policy': own, 'Cache-Control': 'no-store' }).type('js').send(SCRIPT));
+  app.get('/monitor/data', (_req, res) => res.set('Cache-Control', 'no-store').json(snapshot()));
 
   app.get('/health', wrap(async (_req, res) => { await q('SELECT 1'); res.json({ ok: true }); }));
 

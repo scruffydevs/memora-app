@@ -58,3 +58,20 @@ test('the large face-marker files are sent compressed to a browser that accepts 
   const plain = await fetch(`${base}/app/mediapipe/wasm/vision_wasm_internal.wasm`, { headers: { 'Accept-Encoding': 'identity' } });
   assert.equal(plain.headers.get('content-encoding'), null); assert.equal(Buffer.from(await plain.arrayBuffer()).length, body.length);
 });
+
+test('the monitor shows real traffic: requests, errors, latency and active devices come from what the server handled, and it does not count itself', async () => {
+  const get = async () => (await fetch(`${base}/monitor/data`)).json();
+  const before0 = await get();
+  await fetch(`${base}/health`); await fetch(`${base}/health`);
+  await fetch(`${base}/api/patients`); // not signed in: refused (4xx), not a failure
+  await get(); await get(); // the monitor's own polling is not counted
+  const after0 = await get();
+  assert.equal(after0.requests_5m - before0.requests_5m, 3, 'three real requests, none from the monitor itself');
+  assert.equal(after0.client_errors_5m - before0.client_errors_5m, 1);
+  assert.equal(after0.failed_5m, before0.failed_5m);
+  assert.ok(after0.avg_ms_5m >= 0 && after0.p95_ms_5m >= 0 && after0.active_5m >= 1);
+  assert.ok(after0.recent.some((r) => r.route === '/health' && r.status === 200));
+  assert.ok(after0.recent.every((r) => !('who' in r) && !/[?]/.test(r.route)), 'no identities and no query strings');
+  assert.equal((await fetch(`${base}/monitor`)).status, 200);
+  assert.match(await (await fetch(`${base}/monitor/page.js`)).text(), /monitor\/data/);
+});
