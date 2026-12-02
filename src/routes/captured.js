@@ -18,6 +18,9 @@ r.get('/patients/:id/captured', wrap(async (req, res) => {
   const made = ids.length ? (await q("SELECT ms.source_id AS entry_id, m.id, m.text, m.status, m.tier FROM memory_sources ms JOIN memories m ON m.id = ms.memory_id WHERE ms.source_table='entries' AND ms.source_id = ANY($1::bigint[]) ORDER BY m.id", [ids])).rows : [];
   const lines = heard.map((h) => ({ ...h, memories: made.filter((m) => String(m.entry_id) === String(h.id)).map(({ id: mid, text, status, tier }) => ({ id: mid, text, status, tier })) }));
 
+  // what they asked and what Memora answered, apart from the notes above
+  const qa = (await q('SELECT id, ts, kind, heard, reply FROM voice_turns WHERE patient_id=$1 ORDER BY ts DESC LIMIT 15', [id])).rows;
+
   // the camera: recall practice, started when a known face stayed in view
   const practice = (await q('SELECT s.id, s.started_at, s.level, s.recalled, s.ended_at, c.name AS person FROM recall_sessions s LEFT JOIN contacts c ON c.id = s.target_contact_id WHERE s.patient_id=$1 ORDER BY s.started_at DESC LIMIT 15', [id])).rows;
   const fromPractice = (await q("SELECT id, text, status, tier, created_at FROM memories WHERE patient_id=$1 AND created_by='Recall practice' AND status <> 'retracted' ORDER BY created_at DESC LIMIT 15", [id])).rows;
@@ -34,7 +37,7 @@ r.get('/patients/:id/captured', wrap(async (req, res) => {
   // the live trail of what the backend did with it (counts and labels only)
   const trail = recent(60, id).filter((e) => e.kind === 'voice' || e.kind === 'vision' || /camera|face|recall|spoken|speech/i.test(e.text)).slice(-20).reverse();
 
-  res.json({ lines, newcomers, practice, from_practice: fromPractice, seen, unknown_faces_today: Number(unknown), trail });
+  res.json({ lines, qa, newcomers, practice, from_practice: fromPractice, seen, unknown_faces_today: Number(unknown), trail });
 }));
 
 export default r;

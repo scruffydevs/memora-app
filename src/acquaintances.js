@@ -102,11 +102,13 @@ export async function readAcquaintances(id) {
   const entries = eIds.length ? (await q(`SELECT id, text, ts FROM entries WHERE id IN (${marks(eIds.length)})`, eIds)).rows : [];
   const mems = mIds.length ? (await q(`SELECT id, text, status FROM memories WHERE id IN (${marks(mIds.length)})`, mIds)).rows : [];
   const links = (await q('SELECT a_id, b_id, type FROM acquaintance_links WHERE patient_id=$1', [id])).rows;
+  const joined = (await q("SELECT id, to_id, from_name, evidence FROM person_merges WHERE patient_id=$1 AND status='active'", [id])).rows;
   const nameOf = new Map(people.map((p) => [String(p.id), p.name]));
   const mine = (p, table) => mentions.filter((m) => String(m.acquaintance_id) === String(p.id) && m.source_table === table);
   return {
     people: people.map((p) => ({
       ...p,
+      linked: joined.filter((j) => String(j.to_id) === String(p.id)).map((j) => ({ id: j.id, from_name: j.from_name, evidence: j.evidence })),
       memories: mine(p, 'memories').map((m) => mems.find((x) => String(x.id) === String(m.source_id))).filter(Boolean).map((x) => ({ id: x.id, text: x.text, status: x.status })),
       lines: mine(p, 'entries').map((m) => entries.find((x) => String(x.id) === String(m.source_id))).filter(Boolean).map((x) => ({ id: x.id, text: x.text, ts: x.ts })),
       connected: links.filter((l) => String(l.a_id) === String(p.id) || String(l.b_id) === String(p.id)).map((l) => {

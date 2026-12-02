@@ -124,6 +124,13 @@ export default function PeopleWeb({ pid, patientName = 'The patient', canAddPeop
                   {sel.relation_hint && <Chip>{sel.relation_hint}</Chip>}
                 </div>
                 {sel.snapshot_id && <div className="flex items-center gap-3"><Snapshot pid={pid} id={sel.snapshot_id} size={160} /><p className="text-sm text-muted">Seen by the camera, matching no one. Left blank for a caregiver: name them in Review and note their agreement.</p></div>}
+                {sel.linked?.length > 0 && sel.snapshot_id && <div className="flex items-center gap-3"><Snapshot pid={pid} id={sel.snapshot_id} size={120} /><p className="text-sm text-muted">Photo taken by the camera.</p></div>}
+                {sel.linked?.map((l) => (
+                  <div key={l.id} className="rounded-xl bg-sand px-3 py-2 text-sm">
+                    <p><span className="font-semibold">Linked by Memora.</span> A new face, {l.from_name}, was greeted “{l.evidence}”, so it is {sel.name}. What was said with them is now under {sel.name}.</p>
+                    <button type="button" className="mt-1 font-semibold text-terra hover:underline" onClick={async () => { try { await api.post(`/api/patients/${pid}/vision/merge/${l.id}/undo`); await load(); } catch { /* shown again on refresh */ } }}>Undo this link</button>
+                  </div>
+                ))}
                 <h3 className="font-display text-2xl font-bold leading-tight">{sel.name}</h3>
                 <p className="text-sm text-muted">Named in {sel.mentions} place{sel.mentions === 1 ? '' : 's'} on {sel.days} day{sel.days === 1 ? '' : 's'}. First {dateTime(sel.first_seen)}, last {dateTime(sel.last_seen)}.</p>
                 {sel.memories.length > 0 && <div><p className="label">What Memora learned</p><ul className="list-disc pl-5 space-y-1">{sel.memories.map((m) => <li key={m.id}>{m.text}{m.status === 'candidate' && <span className="ml-2 text-xs text-muted">(waiting for review)</span>}</li>)}</ul></div>}

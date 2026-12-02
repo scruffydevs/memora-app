@@ -15,6 +15,7 @@ import { careNote, comfortReply, findMismatch, passedPeople, scrub } from '../su
 
 const clipT = (t) => (String(t).length > 90 ? String(t).slice(0, 89) + '…' : String(t));
 const r = Router(); // a patient reaches only their own record (guardPatient on /patients/:id)
+const WAKE = /^\W*(?:(?:hey|hi|hello|ok|okay)\W+)?(?:memora|memorah|memoria|mamora|mimora)\b/i; // "Memora", "Hey Memora": its name, at the start
 const AUDIO = /^data:(audio\/[a-z0-9.+-]+)(?:;codecs=[a-z0-9.,+-]+)?;base64,([A-Za-z0-9+/=]+)$/i;
 
 // The patient agreed to voice when the team switched it on in onboarding (Sharing and consent). Audio and the spoken
@@ -62,6 +63,15 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
   } else if (typeof req.body?.text === 'string') heard = req.body.text.trim().slice(0, 1000);
   else return res.status(400).json({ error: 'audio_required' });
 
+  // Hands-free mode: while it is asleep it only answers to its name. Anything said without "Memora" is dropped at once, not saved and not answered.
+  let wakeAck = false;
+  if (req.body?.wake === true && heard) {
+    const w = WAKE.exec(heard);
+    if (!w) return res.json({ ignored: true });
+    heard = heard.slice(w[0].length).replace(/^[\s,.!?-]+/, '').trim();
+    wakeAck = !heard;
+  }
+
   // Always supportive: if they speak of someone who has passed away as if they were here, go along with it, write nothing down
   // as fact, and tell the caregiver quietly. They are never corrected.
   const contacts = (await q('SELECT id, name, relationship FROM contacts WHERE patient_id=$1', [id])).rows;
@@ -73,7 +83,8 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
   const loc = heard && !rc && !mismatch ? await whereIs(id, heard) : null;
 
   let kind = 'unclear'; let reply; let cited = null; let recall = null; const trace = [heard ? `Heard: "${clipT(heard)}"` : 'Heard nothing clear'];
-  if (!heard) reply = 'I did not catch that. Could you say it again?';
+  if (wakeAck) { kind = 'awake'; reply = 'Yes, I am here. What would you like to ask or tell me?'; trace.push('Heard its name: awake and listening'); }
+  else if (!heard) reply = 'I did not catch that. Could you say it again?';
   else if (rc) { kind = rc.kind; reply = rc.reply; recall = rc.recall; trace.push(...(rc.trace || [])); }
   else if (mismatch) { kind = 'comfort'; reply = comfortReply(mismatch); await tellCaregiver(careNote(mismatch)); trace.push(`Spoke of ${mismatch.name} as if still here: Memora goes along, states no loss, writes nothing down as fact`, 'A quiet note was written for the caregiver; the patient is not corrected'); }
   else if (loc) { // "where did I leave my glasses?": answered from what they said, or what the glasses saw
@@ -101,6 +112,8 @@ r.post('/patients/:id/voice/turn', requireTeamOrPatient, rateLimit((req) => `voi
     trace.push('Something to remember: written in the diary as their own words; a caregiver confirms what is learned from it');
   }
 
+  // questions and answers are kept apart from the notes a patient asks Memora to remember (those go in the diary)
+  if ((kind === 'question' || kind === 'where') && heard) await q('INSERT INTO voice_turns (patient_id, kind, heard, reply) VALUES ($1,$2,$3,$4)', [id, kind, heard.slice(0, 500), reply.slice(0, 1200)]);
   const audio = textOnly ? null : await say(id, reply, audioBytes, req.body?.live === true);
   record('voice', id, kind === 'recall' || kind === 'nudge' || kind === 'recalled' ? 'Recall practice: a spoken turn' : kind === 'comfort' ? 'A spoken turn was answered with comfort; the caregiver was told' : kind === 'question' ? 'A spoken question was answered' : kind === 'note' ? 'A spoken diary note was saved' : 'Speech was not clear');
   void ensureKnowledge(id).catch(() => {}); // what was just said may have changed what Memora knows

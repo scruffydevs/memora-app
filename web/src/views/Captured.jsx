@@ -19,8 +19,24 @@ export default function Captured({ pid }) {
       <H2 hint="Everything the spoken diary and the camera have produced for this patient, and what each one became. It refreshes by itself. The only picture ever kept is one small encrypted snapshot of a face that matched no one, held for a caregiver.">Captured by voice and camera</H2>
 
       <Card className="p-5">
-        <p className="font-display text-xl font-bold">Heard by the voice ({x.lines.length})</p>
-        <p className="text-sm text-muted mb-3">Words turned to text by ElevenLabs, and the memories Memora read from them.</p>
+        <p className="font-display text-xl font-bold">Questions and answers ({x.qa.length})</p>
+        <p className="text-sm text-muted mb-3">What the patient asked, and what Memora answered. Kept apart from the notes below, and never saved as memories.</p>
+        {!x.qa.length ? <p className="text-muted">No questions asked yet.</p> : (
+          <ul className="divide-y divide-line">
+            {x.qa.map((t) => (
+              <li key={t.id} className="py-3">
+                <p className="text-sm text-muted">{dateTime(t.ts)} · {t.kind === 'where' ? 'where something is' : 'a question'}</p>
+                <p className="text-lg"><span className="font-semibold">Asked: </span>{t.heard}</p>
+                <p className="text-lg text-muted"><span className="font-semibold">Answered: </span>{t.reply}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card className="p-5">
+        <p className="font-display text-xl font-bold">Notes heard ({x.lines.length})</p>
+        <p className="text-sm text-muted mb-3">Things said to be remembered, turned to text by ElevenLabs, and the memories Memora read from them.</p>
         {!x.lines.length ? <p className="text-muted">Nothing spoken yet.</p> : (
           <ul className="divide-y divide-line">
             {x.lines.map((l) => (

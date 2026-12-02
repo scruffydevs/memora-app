@@ -1027,3 +1027,51 @@ test('camera conversation accuracy: clips go to the same transcriber with the pa
   assert.equal((await admin('POST', url('/vision/heard'), { text: 'Uh-uh-uh-uh' })).json.saved, false);
   _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
 });
+
+test('greeting by name joins a new face to someone known: photo and lines move, the face resolves to them, and a caregiver can undo it', async () => {
+  process.env.PHOTO_ENC_KEY = 'ab'.repeat(32);
+  await admin('PUT', url('/intake'), { answers: { 'consent.camera': true, 'consent.voice': true } });
+  await q('DELETE FROM acquaintances WHERE patient_id=$1 AND snapshot_id IS NOT NULL', [P.id]);
+  const snap = `data:image/jpeg;base64,${Buffer.from('a face').toString('base64')}`;
+  const shak = (await q("INSERT INTO acquaintances (patient_id, name, name_key, status) VALUES ($1,'Shakti','shakti','noticed') ON CONFLICT (patient_id, name_key) DO UPDATE SET status='noticed', snapshot_id=NULL, merged_into=NULL RETURNING id", [P.id])).rows[0];
+  const np = await admin('POST', url('/vision/snapshot'), { image: snap });
+  assert.equal(np.status, 201);
+  await admin('POST', url('/vision/heard'), { text: 'I am very happy to see you today', acquaintance_id: np.json.acquaintance_id });
+  const hi = await admin('POST', url('/vision/heard'), { text: 'Hi Shakti, how are you doing?', acquaintance_id: np.json.acquaintance_id });
+  assert.equal(hi.status, 201); assert.equal(hi.json.merged_to.name, 'Shakti'); assert.equal(String(hi.json.acquaintance_id), String(shak.id));
+  const lines = (await q("SELECT text FROM entries WHERE patient_id=$1 AND source='glasses' AND text LIKE 'Talking with Shakti:%' ORDER BY id DESC LIMIT 2", [P.id])).rows;
+  assert.equal(lines.length, 2, 'both lines now read under Shakti');
+  const faces = (await admin('GET', url('/vision/faces'))).json;
+  assert.ok(faces.some((f) => String(f.acquaintance_id) === String(shak.id)), 'the held photo now belongs to Shakti');
+  // later speech with the old card goes to Shakti
+  const later = await admin('POST', url('/vision/heard'), { text: 'Lovely weather this morning today', acquaintance_id: np.json.acquaintance_id });
+  assert.equal(later.json.with, 'Shakti');
+  const web = (await admin('GET', url('/acquaintances'))).json.people.find((p) => String(p.id) === String(shak.id));
+  assert.equal(web.linked.length, 1); assert.ok(web.snapshot_id, 'Shakti now shows the photo');
+  // undo
+  assert.equal((await admin('POST', url(`/vision/merge/${web.linked[0].id}/undo`))).status, 200);
+  assert.equal((await q("SELECT status FROM acquaintances WHERE id=$1", [np.json.acquaintance_id])).rows[0].status, 'noticed');
+  assert.equal((await q("SELECT count(*)::int AS n FROM entries WHERE patient_id=$1 AND text LIKE 'Talking with New person%'", [P.id])).rows[0].n >= 2, true, 'lines went back to the new person');
+});
+
+test('hands-free: asleep it answers only to Memora, questions are kept apart from notes', async () => {
+  const { _setVoiceForTests } = await import('../src/voice.js');
+  let said = 'Who is Meera?';
+  _setVoiceForTests({ transcribe: async () => said, speak: async () => Buffer.from('mp3') });
+  process.env.ELEVENLABS_API_KEY = 'test-key';
+  await admin('PUT', url('/intake'), { answers: { 'consent.voice': true } });
+  await admin('PUT', url('/recall-settings'), { enabled: false, wait_seconds: 20, max_levels: 3 });
+  await q('UPDATE recall_sessions SET ended_at=now() WHERE patient_id=$1 AND ended_at IS NULL', [P.id]);
+  const clip = { audio: `data:audio/webm;base64,${Buffer.from('clip').toString('base64')}`, wake: true };
+  assert.equal((await admin('POST', url('/voice/turn'), clip)).json.ignored, true, 'no name, no answer, nothing saved');
+  said = 'Memora';
+  const awake = await admin('POST', url('/voice/turn'), clip);
+  assert.equal(awake.json.kind, 'awake');
+  said = 'Hey Memora, who is Meera?';
+  const asked = await admin('POST', url('/voice/turn'), clip);
+  assert.equal(asked.json.kind, 'question'); assert.equal(asked.json.heard, 'who is Meera?');
+  const cap = (await admin('GET', url('/captured'))).json;
+  assert.ok(cap.qa.some((x) => x.heard === 'who is Meera?' && x.kind === 'question' && x.reply), 'the question and answer are listed on their own');
+  assert.ok(!cap.lines.some((l) => /who is Meera/i.test(l.text)), 'and are not mixed in with the notes');
+  _setVoiceForTests(); delete process.env.ELEVENLABS_API_KEY;
+});

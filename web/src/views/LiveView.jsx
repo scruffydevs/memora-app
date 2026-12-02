@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, photoUrl } from '../api.js';
+import { api, photoUrl, faceImageUrl } from '../api.js';
 import { Btn, Card, Chip, Notice, useAsync } from '../ui.jsx';
 import { createTracker, cropFaceCanvas, detectFaces, getStatus, loadDetector } from '../vision/faces.js';
 import { distance, fingerprint, learn, whoIs } from '../vision/recognise.js';
@@ -29,7 +29,8 @@ export default function LiveView({ pid, demo = false, onSeen }) {
   const subject = useRef(null); const visible = useRef(0); // who is in view (a contact or a new person) and when a face was last in view
   const mic = useRef(null); const conn = useRef(null);
   const [listening, setListening] = useState(false); const [heard, setHeard] = useState(''); const [note, setNote] = useState('');
-  const canRecognise = Boolean(s?.enrolled > 0);
+  const canRecognise = Boolean(s?.enrolled > 0 || s?.snapshots);
+  const faceNames = useRef(new Map()); // "a12" -> the name of a held face, for the label
 
   useEffect(() => () => stop(), []); // eslint-disable-line react-hooks/exhaustive-deps
   function stop() { stopListening(); cancelAnimationFrame(raf.current); stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; tracker.current.reset(); labels.current.clear(); setOn(false); setFaces(0); }
@@ -43,6 +44,10 @@ export default function LiveView({ pid, demo = false, onSeen }) {
       if (track.box.w < MIN_FACE) { labels.current.set(track.id, 'Come a little closer'); tracker.current.mark(track.id, { sent: performance.now() - RESEND_MS + 2500 }); return; }
       const print = await fingerprint(cropFaceCanvas(video.current, track.box, 0.45, 224));
       const hit = print && people.current.size ? whoIs(print, people.current) : null;
+      if (hit && String(hit.id).startsWith('a')) { // a face already held in the people web (a new face, or someone a greeting joined it to)
+        const nm = faceNames.current.get(hit.id) || 'Someone you know'; labels.current.set(track.id, nm); subject.current = { acquaintance_id: Number(String(hit.id).slice(1)) };
+        return;
+      }
       if (hit) {
         const out = await api.post(`/api/patients/${pid}/vision/seen`, { contact_id: hit.id });
         onSeen?.(out); labels.current.set(track.id, out.person || 'Someone you know'); subject.current = { contact_id: hit.id };
@@ -83,7 +88,15 @@ export default function LiveView({ pid, demo = false, onSeen }) {
         if (!keep || !had || !parts.length) return;
         const blob = new Blob(parts, { type: r.mimeType || mime || 'audio/webm' });
         const reader = new FileReader(); reader.onloadend = async () => {
-          try { const out = await api.post(`/api/patients/${pid}/vision/heard`, { audio: reader.result, ...(who || {}) }); if (out.saved) setHeard(out.text); } catch { /* the next phrase will try again */ }
+          try {
+            const out = await api.post(`/api/patients/${pid}/vision/heard`, { audio: reader.result, ...(who || {}) });
+            if (out.saved) setHeard(out.text);
+            if (out.merged_to) { // greeted by name: that new face is someone already known
+              for (const x of strangers.current) if (x.id === who?.acquaintance_id) { x.id = out.merged_to.id; x.name = out.merged_to.name; }
+              subject.current = { acquaintance_id: out.merged_to.id }; faceNames.current.set(`a${out.merged_to.id}`, out.merged_to.name);
+              setNote(`That face is ${out.merged_to.name}. Memora joined it to them because you greeted them by name. A caregiver can undo this.`);
+            }
+          } catch { /* the next phrase will try again */ }
         }; reader.readAsDataURL(blob);
       };
       if (r.state !== 'inactive') r.stop();
@@ -105,9 +118,11 @@ export default function LiveView({ pid, demo = false, onSeen }) {
   // Learn the patient's people from their stored photos (only those who agreed). Kept in memory for this session.
   async function enrol() {
     try {
-      const list = await api.get(`/api/patients/${pid}/vision/enrol`);
-      if (!list.length) return;
+      const list = await api.get(`/api/patients/${pid}/vision/enrol`).catch(() => []);
+      const held = await api.get(`/api/patients/${pid}/vision/faces`).catch(() => []); // faces held in the people web (new or joined), remembered across sessions
+      if (!list.length && !held.length) return;
       const photos = []; for (const x of list) photos.push({ contact_id: x.contact_id, url: await photoUrl(x.photo_id) });
+      for (const h of held) { try { photos.push({ contact_id: `a${h.acquaintance_id}`, url: await faceImageUrl(pid, h.snapshot_id) }); faceNames.current.set(`a${h.acquaintance_id}`, h.name); } catch { /* skipped */ } }
       people.current = await learn(photos, (p) => setLearning(`${p.learned} of ${p.of}`));
       setLearning(people.current.size ? `${people.current.size} ${people.current.size === 1 ? 'person' : 'people'}` : 'no usable photos');
     } catch (e) { setLearning(`could not learn faces: ${e.message}`); }

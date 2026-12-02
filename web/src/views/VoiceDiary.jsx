@@ -44,7 +44,10 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
   const liveConn = useRef(null); const liveWords = useRef({ committed: [], partial: '' });
   const rec = useRef(null); const stream = useRef(null); const timers = useRef([]); const audioEl = useRef(null); const ctx = useRef(null);
   const nudgeTimer = useRef(null); const busyRef = useRef(false);
-  useEffect(() => () => { cleanup(); clearTimeout(nudgeTimer.current); audioEl.current?.pause(); window.speechSynthesis?.cancel(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [free, setFree] = useState(false); const [awake, setAwake] = useState(false); const [needWake, setNeedWake] = useState(true); // hands-free mode and its wake word
+  const freeConn = useRef(null); const awakeUntil = useRef(0); const phaseRef = useRef('idle'); const needWakeRef = useRef(true);
+  phaseRef.current = phase; needWakeRef.current = needWake;
+  useEffect(() => () => { cleanup(); freeStop(); clearTimeout(nudgeTimer.current); audioEl.current?.pause(); window.speechSynthesis?.cancel(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!deadline) return undefined; const t = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(t); }, [deadline]);
 
   // Recall practice: while they are trying to remember someone, Memora waits. Only after the waiting time the team set, with no
@@ -167,8 +170,56 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
     try { await el.play(); } catch { setPhase('idle'); setReplay(src); }
   }
 
+  // Hands-free: it keeps listening and answers whenever they speak, no tapping. With "Memora" as the wake word it stays asleep, ignoring everything
+  // said without its name, and after a reply it stays awake for a short while so the conversation can go on. While it is speaking or thinking it
+  // does not listen, so it never answers itself. Each phrase is cut at a pause and sent as a short clip.
+  async function freeStart() {
+    setErr(''); if (phaseRef.current !== 'idle' || freeConn.current) return;
+    let m; try { m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false }); } catch { return setErr('Please allow the microphone, then try again.'); }
+    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((x) => window.MediaRecorder?.isTypeSupported?.(x)) || '';
+    const ac = new (window.AudioContext || window.webkitAudioContext)(); const an = ac.createAnalyser(); an.fftSize = 1024; ac.createMediaStreamSource(m).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    let rec0 = null; let parts = []; let speaking = false; let began = 0; let lastVoice = 0; let noise = 0.01; let spoke = false; let paused = false;
+    const begin = () => { const mine = []; parts = mine; spoke = false; speaking = false; rec0 = new MediaRecorder(m, mime ? { mimeType: mime } : undefined); rec0.ondataavailable = (e) => { if (e.data.size) mine.push(e.data); }; rec0.start(); };
+    const drop = () => { const r = rec0; rec0 = null; if (r) { r.ondataavailable = null; if (r.state !== 'inactive') r.stop(); } };
+    const cut = () => { // the phrase is over: send it, and start the next straight away
+      const r = rec0; const mine = parts; rec0 = null; begin();
+      r.onstop = () => { if (mine.length) sendFree(new Blob(mine, { type: r.mimeType || mime || 'audio/webm' })); };
+      if (r.state !== 'inactive') r.stop();
+    };
+    begin(); setFree(true);
+    const tick = setInterval(() => {
+      const now = Date.now(); setAwake(now < awakeUntil.current);
+      if (phaseRef.current !== 'idle') { if (!paused) { paused = true; drop(); } return; } // speaking or thinking: do not listen to itself
+      if (paused) { paused = false; begin(); return; }
+      an.getFloatTimeDomainData(buf); let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i]; const level = Math.sqrt(sum / buf.length);
+      const loud = level > Math.max(0.025, noise * 3); const t = performance.now();
+      if (!speaking) noise = noise * 0.95 + level * 0.05;
+      if (loud) { lastVoice = t; if (!speaking) { speaking = true; began = t; } }
+      if (speaking && t - began > 400) spoke = true;
+      if (speaking && (t - lastVoice > 1000 || t - began > 20000)) { const long = t - began > 700; speaking = false; if (spoke && long) cut(); else { drop(); begin(); } }
+    }, 100);
+    freeConn.current = { stop: () => { clearInterval(tick); drop(); try { ac.close(); } catch { /* closed */ } m.getTracks().forEach((x) => x.stop()); } };
+  }
+  function freeStop() { freeConn.current?.stop(); freeConn.current = null; setFree(false); setAwake(false); awakeUntil.current = 0; }
+
+  async function sendFree(blob) {
+    if (blob.size < 1500) return;
+    const asleep = needWakeRef.current && Date.now() > awakeUntil.current;
+    try {
+      const audio = await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(blob); });
+      if (!asleep) setPhase('thinking');
+      const out = await api.post(`/api/patients/${pid}/voice/turn`, { audio, wake: asleep });
+      if (out.ignored) { if (!asleep) setPhase('idle'); return; } // not meant for it
+      awakeUntil.current = Date.now() + 25000; setAwake(true);
+      setReplay(null); clearTimeout(nudgeTimer.current); setDeadline(null);
+      await handle(out);
+    } catch (e) { setPhase('idle'); if (e.message !== 'could_not_hear') setErr(e.message); }
+  }
+
   busyRef.current = phase === 'listening' || phase === 'thinking';
   const tap = () => {
+    if (free) freeStop();
     if (phase === 'idle') start();
     else if (phase === 'listening') stop();
     else if (phase === 'speaking') { audioEl.current?.pause(); window.speechSynthesis?.cancel(); setPhase('idle'); }
@@ -202,6 +253,16 @@ export default function VoiceDiary({ pid, name, greet = true, demo = false }) {
       <p className="text-xl font-semibold text-center" role="status" aria-live="polite">{PHASE[phase]}</p>
       {phase === 'listening' && live && <p className="text-2xl leading-snug text-center font-display">“{live}”</p>}
       {err && <Notice tone="terra">{err}</Notice>}
+      <div className="flex flex-col items-center gap-2">
+        <button type="button" onClick={free ? freeStop : freeStart} disabled={!free && phase !== 'idle'}
+          className={`min-h-[52px] rounded-full border px-6 text-lg font-semibold ${free ? 'border-sage bg-sage text-white' : 'border-line bg-card hover:bg-sand'}`}>
+          {free ? 'Stop hands-free' : 'Talk freely, hands-free'}
+        </button>
+        <label className="flex items-center gap-2 text-lg text-muted">
+          <input type="checkbox" className="h-5 w-5" checked={needWake} onChange={(e) => setNeedWake(e.target.checked)} /> Wait for me to say “Memora”
+        </label>
+        {free && <p className="text-lg font-semibold text-sage" role="status" aria-live="polite">{needWake && !awake ? 'Say “Memora” to start.' : 'I am listening. Just talk.'}</p>}
+      </div>
       {(heard || reply) && (
         <Card className="w-full p-6 space-y-3">
           {heard && <p className="text-muted"><span className="font-semibold">You said: </span>{heard}</p>}

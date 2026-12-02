@@ -138,3 +138,15 @@ export async function snapshotUrl(pid, sid) {
   blobCache.set(key, url);
   return url;
 }
+
+// A held face photo, for the phone to learn from (it is turned into a fingerprint in memory and never shown): fetched as a blob like other photos.
+export async function faceImageUrl(pid, sid) {
+  const key = `face-${sid}`;
+  if (blobCache.has(key)) return blobCache.get(key);
+  const init = authInit();
+  const res = await fetch(`${BASE}/api/patients/${pid}/vision/faces/${sid}/image`, { credentials: init.credentials, headers: init.headers });
+  if (!res.ok) throw new ApiError('face_unavailable');
+  const url = URL.createObjectURL(await res.blob());
+  blobCache.set(key, url);
+  return url;
+}

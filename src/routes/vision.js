@@ -9,6 +9,7 @@ import { enrolled, whoIsInView } from '../vision.js';
 import { startRecallFor } from '../recall.js';
 import { voiceEnabled, transcribe } from '../voice.js';
 import { sttLanguage, cleanHeard } from '../language.js';
+import { linkNewPerson, undoMerge, resolvePerson } from '../identity.js';
 import { engine } from '../memory/engine.js';
 import { syncAcquaintances } from '../acquaintances.js';
 
@@ -104,6 +105,7 @@ r.post('/patients/:id/vision/snapshot', requireTeamOrPatient, rateLimit((req) =>
   const n = (await q("SELECT COALESCE(MAX(substring(name from '[0-9]+$')::int), 0)::int + 1 AS n FROM acquaintances WHERE patient_id=$1 AND name ~ '^New person [0-9]+$'", [id])).rows[0].n;
   const a = (await q(`INSERT INTO acquaintances (patient_id, name, name_key, relation_hint, first_seen, last_seen, status, snapshot_id)
                         VALUES ($1,$2,$3,'seen by the camera', now(), now(), 'noticed', $4) RETURNING id`, [id, `New person ${n}`, `new-person-${n}-${snap.id}`, snap.id])).rows[0];
+  await q('UPDATE face_snapshots SET acquaintance_id=$2 WHERE id=$1', [snap.id, a.id]);
   record('vision', id, 'A face matching no one was seen more than once; one snapshot is held for a caregiver to review (name and agreement first)');
   res.status(201).json({ saved: true, acquaintance_id: a.id, name: `New person ${n}` });
 }));
@@ -128,12 +130,13 @@ r.post('/patients/:id/vision/heard', requireTeamOrPatient, rateLimit((req) => `h
   } else text = String(req.body?.text || '');
   text = cleanHeard(text.slice(0, 800), lang).slice(0, 600);
   if (!text) return res.json({ saved: false, reason: 'not_speech' });
-  let who = null; let contactId = null;
+  let who = null; let contactId = null; let acqId = null;
   if (req.body?.contact_id) {
     const c = (await q('SELECT id, name FROM contacts WHERE id=$1 AND patient_id=$2', [Number(req.body.contact_id), id])).rows[0];
     if (c) { who = c.name; contactId = c.id; }
   } else if (req.body?.acquaintance_id) {
-    const a = (await q("SELECT name FROM acquaintances WHERE id=$1 AND patient_id=$2 AND status <> 'dismissed'", [Number(req.body.acquaintance_id), id])).rows[0];
+    acqId = await resolvePerson(id, req.body.acquaintance_id); // a card since joined to someone else leads to who it is now
+    const a = acqId ? (await q("SELECT name FROM acquaintances WHERE id=$1 AND patient_id=$2 AND status <> 'dismissed'", [acqId, id])).rows[0] : null;
     if (a) who = a.name;
   }
   const line = who ? `Talking with ${who}: ${text}` : text;
@@ -142,8 +145,34 @@ r.post('/patients/:id/vision/heard', requireTeamOrPatient, rateLimit((req) => `h
   record('vision', id, `A phrase heard while the camera was on was written in the diary${who ? ' under the person in view' : ''}; what is learned from it waits for a caregiver`);
   // only a phrase with something in it is read for memories; "Hello" or "OK" would only add noise to the review queue
   if (text.split(/\s+/).length >= 5) void engine.onEntrySaved(row.id, 'patient');
+  // Greeted by name while a blank "New person" card was in view: that face is that person (see src/identity.js)
+  const merged = acqId ? await linkNewPerson(id, acqId, text).catch(() => null) : null;
+  if (merged) record('vision', id, 'A greeting by name showed that a new face is someone already known: the two were joined, and a caregiver can undo it');
   void syncAcquaintances(id).catch(() => {});
-  res.status(201).json({ saved: true, with: who, text });
+  res.status(201).json({ saved: true, with: merged ? merged.to.name : who, text, ...(merged ? { merged_to: merged.to } : {}), ...(acqId ? { acquaintance_id: merged ? merged.to.id : acqId } : {}) });
+}));
+
+// The faces the phone can tell apart across sessions: every photo held for a person in the people web (a new face or a joined one). The phone turns
+// each into a fingerprint in memory, as it does for People photos, so nothing but the photos already stored is needed.
+r.get('/patients/:id/vision/faces', requireTeamOrPatient, wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await consented(id))) return res.status(403).json({ error: 'camera_consent_required' });
+  res.json((await q("SELECT f.id AS snapshot_id, a.id AS acquaintance_id, a.name FROM face_snapshots f JOIN acquaintances a ON a.id=f.acquaintance_id WHERE f.patient_id=$1 AND a.status <> 'dismissed' ORDER BY f.id", [id])).rows);
+}));
+r.get('/patients/:id/vision/faces/:sid/image', requireTeamOrPatient, wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!(await consented(id))) return res.status(403).json({ error: 'camera_consent_required' });
+  const p = (await q('SELECT mime, iv, data FROM face_snapshots WHERE id=$1 AND patient_id=$2', [Number(req.params.sid), id])).rows[0];
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  res.set('Content-Type', p.mime).set('Cache-Control', 'private, no-store').send(decrypt(p.iv, p.data));
+}));
+
+// A caregiver can undo a join Memora made from a greeting.
+r.post('/patients/:id/vision/merge/:mid/undo', (req, res, next) => (req.user?.role === 'patient' ? res.status(403).json({ error: 'forbidden' }) : next()), wrap(async (req, res) => {
+  const ok = await undoMerge(Number(req.params.id), Number(req.params.mid));
+  if (!ok) return res.status(404).json({ error: 'not_found' });
+  void syncAcquaintances(Number(req.params.id)).catch(() => {});
+  res.json({ undone: true });
 }));
 
 const staffOnly = (req, res, next) => (req.user?.role === 'patient' ? res.status(403).json({ error: 'forbidden' }) : next());
